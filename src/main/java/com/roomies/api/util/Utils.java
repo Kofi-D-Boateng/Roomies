@@ -1,26 +1,17 @@
 package com.roomies.api.util;
 
 import jakarta.servlet.http.HttpServletRequest;
+import org.bson.Document;
 import org.bson.types.ObjectId;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+
 public class Utils {
-    public static String getRealIp(HttpServletRequest request){
-        String forwardedFor = request.getHeader("X-Forwarded-For");
-        if (forwardedFor != null && !forwardedFor.isEmpty()) {
-            // The X-Forwarded-For header can contain a comma-separated list of IPs
-            // The first IP in the list is the original client IP
-            String[] ipAddresses = forwardedFor.split(",");
-            return ipAddresses[0].trim();
-        } else {
-            // If X-Forwarded-For is not available, check for X-Real-IP header
-            String realIP = request.getHeader("X-Real-IP");
-            if (realIP != null && !realIP.isEmpty()) {
-                return realIP;
-            } else {
-                // If neither header is available, fallback to getting the IP directly from the request
-                return request.getRemoteAddr();
-            }
-        }
+    public static String getRealIp(HttpServletRequest request) {
+        return request.getRemoteAddr();
     }
 
     public static boolean emailCheck(String email){
@@ -34,4 +25,32 @@ public class Utils {
     }
 
     public static boolean idChecker(String id){return id != null && id.trim().length() > 0 && ObjectId.isValid(id);}
+
+    public static Object toMongoId(String id) {
+        return ObjectId.isValid(id) ? new ObjectId(id) : id;
+    }
+
+    public static String sha256(String value) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is not available", exception);
+        }
+    }
+
+    public static Document roommateSearchProjection() {
+        return new Document("_id", 1)
+                .append("firstName", 1)
+                .append("lastName", 1)
+                .append("profilePicture", 1)
+                .append("biography", 1)
+                .append("availabilityDate", 1)
+                .append("demographics.race", 1)
+                .append("demographics.gender", 1)
+                .append("demographics.occupation", 1)
+                .append("location.country", 1)
+                .append("location.administrativeArea", 1);
+    }
 }

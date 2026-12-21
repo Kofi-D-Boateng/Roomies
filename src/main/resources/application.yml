@@ -1,0 +1,54 @@
+api:
+  version: v1
+
+roomies:
+  search:
+    mode: MVP1
+    atlas-index: roommate-search
+  google:
+    key: '""'
+  ip2location:
+    key: '""'
+  http-client:
+    connect-timeout-ms: 10000
+    read-timeout-ms: 30000
+    write-timeout-ms: 30000
+    call-timeout-ms: 60000
+  kafka:
+    topics:
+      email-verification: email-verification
+      room-generation: generate-room
+      room-destruction: delete-room
+      successful-signup: successful-signup
+      profile-updates: profile-updates
+      email-multifactor: email-multiFactor
+      sms-multifactor: sms-multiFactor
+      viewership: viewership-analytics
+      search: search-analytics
+
+logging:
+  level:
+    root: INFO
+
+spring:
+  main:
+    allow-bean-definition-overriding: true
+  kafka:
+    bootstrap-servers:
+      - localhost:9092
+    consumer:
+      group-id: aggregator
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+    producer:
+      client-id: roommate-aggregator
+  data:
+    mongodb:
+      host: localhost
+      port: 27017
+      database: roommatesDB
+      username: javaApiOwner
+      password: "password123!"
+    redis:
+      host: localhost
+      port: 6379

@@ -1,12 +1,13 @@
 package com.roomies.api.enums;
 
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+
+@RequiredArgsConstructor
+@Getter
 public enum RequestStatus {
-    PENDING("PENDING"),ACCEPTED("ACCEPTED"),REJECTED("REJECTED");
+    PENDING("PENDING"),
+    ACCEPTED("ACCEPTED"),
+    REJECTED("REJECTED");
     private final String val;
-
-    RequestStatus(String v){val = v;}
-
-    public String getVal() {
-        return val;
-    }
 }

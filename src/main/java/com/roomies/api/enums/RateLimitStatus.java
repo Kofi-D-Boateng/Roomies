@@ -1,5 +1,10 @@
 package com.roomies.api.enums;
 
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+
+@RequiredArgsConstructor
+@Getter
 public enum RateLimitStatus {
     EXCEEDED_THRESHOLD("Exceeded Threshold"),
     ACCEPTABLE("Acceptable"),
@@ -7,12 +12,4 @@ public enum RateLimitStatus {
     NOT_FOUND("Not Found");
 
     private final String value;
-
-    RateLimitStatus(String value) {
-        this.value = value;
-    }
-
-    public String getValue() {
-        return value;
-    }
 }

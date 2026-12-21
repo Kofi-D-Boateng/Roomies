@@ -1,0 +1,14 @@
+name: Code enforcers
+description: Enforce the configured minimum JaCoCo line coverage.
+inputs:
+  minimum-coverage:
+    description: Minimum line coverage ratio from 0 to 1 (0.98 means 98%).
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Enforce minimum line coverage
+      shell: bash
+      env:
+        MINIMUM_COVERAGE: ${{ inputs.minimum-coverage }}
+      run: bash ./mvnw --batch-mode --no-transfer-progress "-Dcoverage.minimum=${MINIMUM_COVERAGE}" jacoco:check

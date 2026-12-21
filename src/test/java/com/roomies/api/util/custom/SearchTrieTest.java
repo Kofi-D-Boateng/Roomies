@@ -1,58 +1,66 @@
 package com.roomies.api.util.custom;
 
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SearchTrieTest {
 
-    List<String> words = List.of("Attend","At","Attention","Attitude","Bull","Bullish","Bunt","Belt","Buck");
+    private SearchTrie searchTrie;
 
-    private static final SearchTrie searchTrie = new SearchTrie();
     @BeforeEach
-    public void setUp(){
-        words.forEach(searchTrie::insert);
+    void setUp() {
+        searchTrie = new SearchTrie();
+        searchTrie.insert(List.of("Attend", "At", "Attention", "Attitude", "Bull"));
     }
 
     @Test
-    void containsPrefix() {
-        for(String word:words){
-            assertTrue(searchTrie.containsPrefix(word));
-        }
-
-        int index = 5;
-        searchTrie.delete(words.get(index));
-
-        assertFalse(searchTrie.containsPrefix(words.get(index)));
+    void returnsAllWordsMatchingAnInsertedPrefix() {
+        assertEquals(Set.of("Attend", "Attention", "Attitude"), searchTrie.getMatches("Att"));
+        assertTrue(searchTrie.containsPrefix("Attention"));
+        assertFalse(searchTrie.containsPrefix("Absent"));
     }
 
     @Test
-    void size() {
-        assertEquals(searchTrie.size(), words.size());
+    void deletingAnInsertedWordRemovesOnlyThatMatchAndUpdatesSizeOnce() {
+        searchTrie.delete("Attend");
+        searchTrie.delete("Attend");
+
+        assertEquals(Set.of("Attention", "Attitude"), searchTrie.getMatches("Att"));
+        assertEquals(4, searchTrie.size());
     }
 
     @Test
-    void insert() {
-        searchTrie.insert("Cat");
-        assertTrue(searchTrie.containsPrefix("Cat"));
+    void supportsBatchInsertAndDeleteWithoutStoppingAtMissingWords() {
+        searchTrie.insert(new String[]{"Cat", "Car"});
+        searchTrie.delete(List.of("Missing", "Cat"));
+
+        assertEquals(Set.of("Car"), searchTrie.getMatches("Ca"));
+        assertEquals(6, searchTrie.size());
     }
 
     @Test
-    void delete() {
-        searchTrie.delete("Cat");
-        assertFalse(searchTrie.containsPrefix("Cat"));
-    }
+    void ignoresNullOrBlankWordsAndHandlesNullBatches() {
+        searchTrie.insert((String) null);
+        searchTrie.insert(" ");
+        searchTrie.insert((List<String>) null);
+        searchTrie.insert((String[]) null);
+        searchTrie.delete((String) null);
+        searchTrie.delete((List<String>) null);
+        searchTrie.delete((String[]) null);
 
-    @Test
-    void getMatches() {
-        System.out.println("searchTrie = " + searchTrie.size());
-        Set<String> matches = searchTrie.getMatches("Att");
-        assertNotNull(matches);
-        assertEquals(3, matches.size());
+        assertEquals(5, searchTrie.size());
+        assertFalse(searchTrie.containsPrefix("Absent"));
+        assertTrue(searchTrie.getMatches("Absent").isEmpty());
+        searchTrie.delete("Att");
+        assertEquals(5, searchTrie.size());
+        searchTrie.delete(new String[]{"Attend", "Bull"});
+        assertEquals(3, searchTrie.size());
     }
 }
