@@ -1,96 +1,88 @@
 package com.roomies.api.controller;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
-import com.fasterxml.jackson.databind.annotation.JsonSerialize;
-import com.roomies.api.enums.ServiceResponse;
-import com.roomies.api.enums.Update;
-import com.roomies.api.model.DTO.RoommateDTO;
-import com.roomies.api.model.roommate.Roommate;
+import com.roomies.api.model.request.BlockRequest;
+import com.roomies.api.model.request.RoommateMatchRequest;
 import com.roomies.api.service.RoommateService;
-import com.roomies.api.util.Utils;
-import com.roomies.api.util.custom.ResponseTuple;
-import com.roomies.api.util.deserializers.UpdateDeserializer;
-import com.roomies.api.util.serializers.UpdateSerializer;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.AllArgsConstructor;
+import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
 
-
 @RestController
 @AllArgsConstructor
 @RequestMapping(path = "/api/v1/roommate")
 @Slf4j
+@Tag(name = "Roommate Profiles", description = "Manage profiles and roommate requests")
+@SecurityRequirement(name = "bearerAuth")
 public class RoommateController {
+    private final RoommateService roommateService;
 
-    @Autowired
-    RoommateService roommateService;
-    private final ObjectMapper objectMapper = new ObjectMapper();
-
-    @GetMapping("/secured/profile")
-    public ResponseEntity<Object> getUserProfile(@RequestParam("id") String id){
-        if(id == null) return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
-        ResponseTuple<ServiceResponse,Roommate,Object> response = roommateService.getUserProfile(id);
-        if(!response.getVal1().equals(ServiceResponse.SUCCESSFUL)) return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(null);
-        RoommateDTO dto = objectMapper.convertValue(response.getVal2(),RoommateDTO.class);
-        return ResponseEntity.status(HttpStatus.OK).body(dto);
+    @GetMapping
+    @Operation(summary = "Get a roommate profile", description = "Returns a profile by its user ID.")
+    public ResponseEntity<?> getUserProfile(
+            @Parameter(description = "User ID of the profile to retrieve", required = true)
+            @RequestParam @NonNull String id) {
+        return ResponseEntity.ok(roommateService.getProfile(id));
     }
 
-    @PutMapping("/secured/update")
-    public ResponseEntity<Object>updateProfile(@RequestParam String id, @RequestBody Map<Update,Object> updateObjectMap){
-        log.info("Updating profile for user: {}",id);
-        if(!Utils.idChecker(id) || updateObjectMap == null){
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
-        }
-        ServiceResponse response = roommateService.updateUserProfile(id,updateObjectMap);
-        if(!response.equals(ServiceResponse.SUCCESSFUL)) return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(null);
-        return ResponseEntity.status(HttpStatus.OK).body(null);
+    @PutMapping("/update")
+    @Operation(summary = "Update a roommate profile", description = "Applies the supplied profile field updates.")
+    public ResponseEntity<?> updateProfile(
+            @Parameter(description = "User ID of the profile to update", required = true)
+            @RequestParam String id,
+            @org.springframework.web.bind.annotation.RequestBody
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    description = "Profile fields to update",
+                    required = true,
+                    content = @io.swagger.v3.oas.annotations.media.Content(
+                            schema = @Schema(
+                                    type = "object",
+                                    additionalProperties = Schema.AdditionalPropertiesValue.TRUE)))
+            Map<String, Object> updateObjectMap) {
+        log.info("Updating profile for user: {}", id);
+        return ResponseEntity.ok(roommateService.updateProfile(id, updateObjectMap));
     }
 
-    @PostMapping("/secured/request")
-    public ResponseEntity<Object> requestRoommate(@RequestParam("id") String userId, @RequestParam("requestUserId") String requestUserId,@RequestBody String message){
-        if(!Utils.idChecker(userId) || !Utils.idChecker(requestUserId)) return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
-        ServiceResponse response = roommateService.requestRoommate(userId,requestUserId,message);
-        if(!response.equals(ServiceResponse.SUCCESSFUL)) return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE).body(null);
-        return ResponseEntity.status(HttpStatus.OK).body(null);
+    @PostMapping("/request")
+    @Operation(summary = "Request a roommate match", description = "Creates a roommate request.")
+    public ResponseEntity<?> requestRoommate(@RequestBody RoommateMatchRequest request) {
+        roommateService.requestRoommate(request);
+        return ResponseEntity.ok().build();
     }
 
-    @PutMapping("/secured/request/accept")
-    public ResponseEntity<Object> acceptRequest(@RequestParam("requestId") String requestId){
-        if(Utils.idChecker(requestId)) return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
-        ServiceResponse response = roommateService.acceptRequest(requestId);
-        if(!response.equals(ServiceResponse.SUCCESSFUL)) return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE).body(null);
-        return ResponseEntity.status(HttpStatus.OK).body(null);
+    @PutMapping("/request-response")
+    @Operation(summary = "Respond to a roommate request", description = "Updates the status of a roommate request.")
+    public ResponseEntity<?> acceptRequest(@RequestBody RoommateMatchRequest request) {
+        roommateService.updateRequest(request);
+        return ResponseEntity.ok().build();
     }
 
-    @DeleteMapping("/secured/request/decline")
-    public ResponseEntity<Object> declineRequest(@RequestParam("requestId") String requestId){
-        if(Utils.idChecker(requestId)) return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
-        ServiceResponse response = roommateService.removeRequest(requestId);
-        if(!response.equals(ServiceResponse.SUCCESSFUL)) return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE).body(null);
-        return ResponseEntity.status(HttpStatus.OK).body(null);
+    @PutMapping("/view")
+    @Operation(summary = "Record a profile view", description = "Records that one user viewed another user's profile.")
+    public ResponseEntity<?> increaseViewerShip(
+            @Parameter(description = "ID of the user viewing the profile", required = true)
+            @RequestParam("userId") String userId,
+            @Parameter(description = "ID of the user whose profile was viewed", required = true)
+            @RequestParam("viewedUserId") String viewedUserId) {
+        roommateService.incrementViewership(userId, viewedUserId);
+        return ResponseEntity.ok().build();
     }
 
-    @PutMapping("/secured/viewership/increase")
-    public ResponseEntity<Object> increaseViewerShip(@RequestParam("userId") String userId, @RequestParam("viewedUserId") String viewedUserId){
-        if(!Utils.idChecker(userId) || !Utils.idChecker(viewedUserId)) return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
-        ServiceResponse response = roommateService.incrementViewership(userId,viewedUserId);
-        if(!response.equals(ServiceResponse.SUCCESSFUL)) return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(null);
-        return ResponseEntity.status(HttpStatus.OK).body(null);
+    @PutMapping("/account-security")
+    @Operation(summary = "Block a user", description = "Blocks a user for the specified account.")
+    public ResponseEntity<?> blockRoommate(
+            @Parameter(description = "ID of the user applying the block", required = true)
+            @RequestParam("userId") String userId,
+            @RequestBody BlockRequest blockRequest) {
+        roommateService.blockRoommate(userId,blockRequest);
+        return ResponseEntity.ok().build();
     }
-
-    @PutMapping("/secured/block")
-    public ResponseEntity<Object> blockRoommate(@RequestParam("userId") String userId, @RequestParam("blockingUserId") String blockingUserId, @RequestBody String reasonForBlocking){
-        if(!Utils.idChecker(userId) || !Utils.idChecker(blockingUserId)) return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(null);
-        ServiceResponse response = roommateService.blockRoommate(userId,blockingUserId, reasonForBlocking);
-        if(!response.equals(ServiceResponse.SUCCESSFUL)) return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(null);
-        return ResponseEntity.status(HttpStatus.OK).body(null);
-    }
-
-
 }

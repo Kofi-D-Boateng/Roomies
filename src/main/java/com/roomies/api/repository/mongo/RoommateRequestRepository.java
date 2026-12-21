@@ -1,9 +1,16 @@
 package com.roomies.api.repository.mongo;
 
-import com.roomies.api.model.roommate.RoommateRequest;
-import org.springframework.data.mongodb.repository.MongoRepository;
-import org.springframework.stereotype.Repository;
+import java.util.Optional;
 
-@Repository
-public interface RoommateRequestRepository extends MongoRepository<RoommateRequest,String> {
+import org.springframework.data.mongodb.repository.Query;
+
+import com.roomies.api.model.RoommateRequest;
+
+public interface RoommateRequestRepository extends DynamicMongoRepository<RoommateRequest,String> {
+    
+    @Query("{requesterId:?0}")
+    Optional<RoommateRequest> findByRequesterId(String id);
+
+    @Query("{requestedId:?0}")
+    Optional<RoommateRequest> findByRequestedId(String id);
 }

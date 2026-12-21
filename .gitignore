@@ -13,8 +13,6 @@ target/
 .springBeans
 .sts4-cache
 
-*.github
-
 ### IntelliJ IDEA ###
 .idea
 *.iws

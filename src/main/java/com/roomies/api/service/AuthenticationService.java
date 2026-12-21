@@ -1,82 +1,106 @@
 package com.roomies.api.service;
 
-import com.roomies.api.enums.MFARequest;
-import com.roomies.api.enums.OAuth;
-import com.roomies.api.enums.ServiceResponse;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.roomies.api.configuration.kafka.KafkaTopicsProperties;
+import com.roomies.api.enums.MultiFactorVerificationType;
+import com.roomies.api.enums.OAuthType;
+import com.roomies.api.model.Roommate;
+import com.roomies.api.model.SideEffect;
+import com.roomies.api.model.message.MfaChallengeMessage;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
-import java.util.Map;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
+@RequiredArgsConstructor
 @Slf4j
 public class AuthenticationService {
-    public static Map<String,Long> mfaCacheMap = new ConcurrentHashMap<>();
-    public static String EMAIL_ROUTE_KEY = "email_multiFactor";
-    public static String SMS_ROUTE_KEY = "sms_multiFactor";
-    @Autowired
-    KafkaTemplate<String,String> kafkaTemplate;
 
-    public boolean sendMultiFactorAuthenticationCode(String id, MFARequest request){
-        String code = UUID.randomUUID().toString();
-        if(mfaCacheMap.containsKey(code)) code = UUID.randomUUID().toString();
-        else mfaCacheMap.putIfAbsent(code, LocalDateTime.now().plusMinutes(10L).toEpochSecond(ZoneOffset.UTC));
-        if(request.equals(MFARequest.SMS)){
-            log.info("Sending MFA request for roommate: {} @ {}",id,LocalDateTime.now());
-            kafkaTemplate.send(SMS_ROUTE_KEY,id);
-            log.info("Sent notification request @ {}",LocalDateTime.now());
-            return true;
-        }else if(request.equals(MFARequest.EMAIL)){
-            log.info("Sending MFA request for roommate: {} @ {}",id,LocalDateTime.now());
-            kafkaTemplate.send(EMAIL_ROUTE_KEY,id);
-            log.info("Sent notification request @ {}",LocalDateTime.now());
-            return true;
+    private static final Duration MFA_CHALLENGE_TTL = Duration.ofMinutes(10);
+    private static final String MFA_USER_KEY_PREFIX = "mfa:user:";
+    private static final String MFA_CODE_KEY_PREFIX = "mfa:code:";
+    private static final RedisScript<String> CONSUME_MFA_CHALLENGE = new DefaultRedisScript<>(
+            "local userId = redis.call('GET', KEYS[1]); "
+                    + "local expectedCode = redis.call('GET', KEYS[2]); "
+                    + "if userId and expectedCode and expectedCode == ARGV[1] then "
+                    + "redis.call('DEL', KEYS[1], KEYS[2]); return userId; end; "
+                    + "return '';",
+            String.class);
+
+    private final MessageBroker messageBroker;
+    private final StringRedisTemplate redisTemplate;
+    private final ObjectMapper objectMapper;
+    private final KafkaTopicsProperties kafkaTopics;
+
+    public String createMfaChallenge(String userId, MultiFactorVerificationType method) {
+        String challengeId = UUID.randomUUID().toString();
+        String verificationCode = UUID.randomUUID().toString();
+        String topic = topicFor(method);
+        String message;
+        try {
+            message = objectMapper.writeValueAsString(
+                    new MfaChallengeMessage(challengeId, userId, verificationCode));
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Could not serialize MFA challenge", exception);
         }
-        return false;
+
+        String userKey = MFA_USER_KEY_PREFIX + challengeId;
+        String codeKey = MFA_CODE_KEY_PREFIX + challengeId;
+        redisTemplate.opsForValue().set(userKey, userId, MFA_CHALLENGE_TTL);
+        redisTemplate.opsForValue().set(codeKey, verificationCode, MFA_CHALLENGE_TTL);
+
+        try {
+            messageBroker.produceSideEffectMessage(
+                    new SideEffect<>(challengeId, message, MfaChallengeMessage.class), topic);
+        } catch (IllegalStateException exception) {
+            redisTemplate.delete(List.of(userKey, codeKey));
+            throw exception;
+        }
+        return challengeId;
     }
 
-    public boolean checkTimestampOfMultiFactorAuthentication(String token){
-        if(!mfaCacheMap.containsKey(token)) return false;
-        Long tokenTimestamp = mfaCacheMap.get(token);
-        long currentTimestamp = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC);
-        mfaCacheMap.remove(token);
-        return currentTimestamp <= tokenTimestamp;
+    public Optional<String> consumeMfaChallenge(String challengeId, String verificationCode) {
+        String userId = redisTemplate.execute(
+                CONSUME_MFA_CHALLENGE,
+                List.of(MFA_USER_KEY_PREFIX + challengeId, MFA_CODE_KEY_PREFIX + challengeId),
+                verificationCode);
+        return userId == null || userId.isBlank() ? Optional.empty() : Optional.of(userId);
     }
-
-    public ServiceResponse authenticateUserWithOAuth(OAuth google, String s) {
-        switch (google){
-            case GITHUB -> {
-                return githubOAuthRegistrationFlow(s);
-            }
+    public Optional<Roommate> authenticateUserWithOAuth(OAuthType oauthType, String userId) {
+        switch (oauthType) {
             case GOOGLE -> {
-                return googleOAuthRegistrationFlow(s);
+                return googleOAuthRegistrationFlow(userId);
             }
             case FACEBOOK -> {
-                return facebookOAuthRegistrationFlow(s);
+                return facebookOAuthRegistrationFlow(userId);
             }
             default -> {
-                return null;
+                return Optional.empty();
             }
         }
     }
 
-    private ServiceResponse googleOAuthRegistrationFlow(Object obj){
-        return null;
+    private Optional<Roommate> googleOAuthRegistrationFlow(String userId) {
+        return Optional.empty();
     }
 
-    private ServiceResponse facebookOAuthRegistrationFlow(Object obj){
-        return null;
+    private Optional<Roommate> facebookOAuthRegistrationFlow(String userId) {
+        return Optional.empty();
     }
 
-    private ServiceResponse githubOAuthRegistrationFlow(Object obj){
-        return null;
+    private String topicFor(MultiFactorVerificationType method) {
+        return switch (method) {
+            case EMAIL -> kafkaTopics.emailMultifactor();
+            case SMS -> kafkaTopics.smsMultifactor();
+        };
     }
-
-
 }

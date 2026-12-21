@@ -1,62 +1,69 @@
 package com.roomies.api.service;
 
+import org.apache.commons.lang3.tuple.Pair;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.util.UUID;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
-@SpringBootTest
 class ApiKeyManagementServiceTest {
 
-    public static String[] keyList = new String[]{UUID.randomUUID().toString(),UUID.randomUUID().toString()};
-    private static final long DEFAULT_EXPIRATION_TIME = 60 * 10; // 10 minutes
-    private static final long DEFAULT_REFRESH_TOKEN_EXPIRATION = 60 * 60 * 24 * 90; // 90 days
+    private static final long ACCESS_TOKEN_EXPIRATION_SECONDS = 600L;
+    private static final long REFRESH_TOKEN_EXPIRATION_SECONDS = 7_776_000L;
 
     @Mock
-    private RedisTemplate<String,Object> redisService;
+    private RedisTemplate<String, Object> redisTemplate;
     @Mock
-    private ValueOperations<String,Object> operations;
+    private ValueOperations<String, Object> valueOperations;
+
     @InjectMocks
     private ApiKeyManagementService apiKeyManagementService;
 
-    @Test
-    void generateAccessAndRefreshToken() {
-        String k = "Hello";
-        when(redisService.opsForValue()).thenReturn(operations);
-        lenient().doNothing().when(operations).set(keyList[0],keyList[0] ,DEFAULT_EXPIRATION_TIME,TimeUnit.SECONDS);
-        lenient().doNothing().when(operations).set(keyList[1],keyList[1] ,DEFAULT_REFRESH_TOKEN_EXPIRATION,TimeUnit.SECONDS);
-        String[] keys = apiKeyManagementService.generateAccessAndRefreshToken();
-        int count = 0;
-        for(String key: keys){
-            assertNotEquals(0,key.trim().length());
-            assertNotEquals(keyList[count++].trim(),key.trim());
-        }
+    @BeforeEach
+    void setUp() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 
     @Test
-    void validateApiKey() {
-        for(String key:keyList){
-            when(redisService.opsForValue()).thenReturn(operations);
-            when(operations.get(key)).thenReturn(key);
-            assertTrue(apiKeyManagementService.validateApiKey(key));
-        }
+    void generateAccessAndRefreshTokenStoresTokenTypeAndUserId() {
+        Pair<String, String> tokens = apiKeyManagementService.generateAccessAndRefreshToken("user-123");
+
+        verify(valueOperations).set(tokens.getLeft(), "access:user-123",
+                ACCESS_TOKEN_EXPIRATION_SECONDS, TimeUnit.SECONDS);
+        verify(valueOperations).set(tokens.getRight(), "refresh:user-123",
+                REFRESH_TOKEN_EXPIRATION_SECONDS, TimeUnit.SECONDS);
     }
 
     @Test
-    void generateNewAccessKey() {
-        when(redisService.opsForValue()).thenReturn(operations);
-        lenient().doNothing().when(operations).set(keyList[0],keyList[0] ,DEFAULT_EXPIRATION_TIME,TimeUnit.SECONDS);
-        assertFalse(apiKeyManagementService.generateNewAccessKey().isEmpty());
+    void accessTokenLookupRejectsRefreshTokens() {
+        when(valueOperations.get("access-token")).thenReturn("access:user-123");
+        when(valueOperations.get("refresh-token")).thenReturn("refresh:user-123");
+
+        assertEquals(Optional.of("user-123"),
+                apiKeyManagementService.getUserIdForAccessToken("access-token"));
+        assertEquals(Optional.empty(),
+                apiKeyManagementService.getUserIdForAccessToken("refresh-token"));
+    }
+
+    @Test
+    void generateNewAccessTokenAssociatesItWithTheUser() {
+        String accessToken = apiKeyManagementService.generateNewAccessKey("user-123");
+
+        assertFalse(accessToken.isEmpty());
+        verify(valueOperations).set(accessToken, "access:user-123",
+                ACCESS_TOKEN_EXPIRATION_SECONDS, TimeUnit.SECONDS);
     }
 }

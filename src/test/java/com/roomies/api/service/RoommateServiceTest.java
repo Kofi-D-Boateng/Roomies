@@ -1,213 +1,183 @@
 package com.roomies.api.service;
 
-import com.roomies.api.enums.Gender;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.roomies.api.configuration.kafka.KafkaTopicsProperties;
 import com.roomies.api.enums.Rating;
-import com.roomies.api.enums.RequestStatus;
-import com.roomies.api.enums.ServiceResponse;
-import com.roomies.api.model.roommate.Demographic;
+import com.roomies.api.model.Roommate;
+import com.roomies.api.model.SideEffect;
+import com.roomies.api.model.request.BlockRequest;
 import com.roomies.api.model.request.LoginRequest;
-import com.roomies.api.model.roommate.Roommate;
-import com.roomies.api.model.roommate.RoommateRequest;
+import com.roomies.api.model.request.RoommateMatchRequest;
 import com.roomies.api.repository.mongo.RoommateRepository;
-import com.roomies.api.repository.mongo.RoommateRequestRepository;
-import com.roomies.api.util.custom.ResponseTuple;
-import org.junit.jupiter.api.BeforeEach;
+import com.roomies.api.repository.redis.RoommateRedisRepository;
+import com.roomies.api.service.location.AddressMappingService;
+import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
-
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
-import java.util.*;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.util.Optional;
+import java.util.Map;
 
-
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ExtendWith(MockitoExtension.class)
-@SpringBootTest
 class RoommateServiceTest {
-     Roommate roommate;
-     Roommate roommate2;
-    private static final long DURATION = 60L;
+
     @Mock
-    RoommateRepository roommateRepository;
+    private RoommateRepository roommateRepository;
     @Mock
-    RedisService redisService;
+    private RoommateRedisRepository roommateRedisRepository;
     @Mock
-    RoommateRequestRepository roommateRequestRepository;
+    private ApiKeyManagementService apiKeyManagementService;
     @Mock
-    ApiKeyManagementService apiKeyManagementService;
+    private BCryptPasswordEncoder encoder;
     @Mock
-    static BCryptPasswordEncoder bCryptPasswordEncoder;
+    private AddressMappingService addressMappingService;
+    @Mock
+    private MessageBroker messageBroker;
+    @Spy
+    private ObjectMapper objectMapper = new ObjectMapper();
+    @Mock
+    private KafkaTopicsProperties kafkaTopics;
 
     @InjectMocks
-    RoommateService roommateService;
+    private RoommateService roommateService;
 
-    @BeforeEach
-    public void setUp(){
-        roommate = new Roommate();
-        roommate2 = new Roommate();
-        roommate.setEmail("email@email.com");
-        roommate.setPassword("password123!");
-        roommate.setAcceptingCoed(false);
-        roommate2.setEmail("email2@email.com");
-        roommate2.setPassword("password345!");
-        roommate2.setAcceptingCoed(false);
+    @Test
+    void returnsCachedProfileWithoutReadingMongo() {
+        Roommate profile = Roommate.builder().id("user-123").build();
+        when(roommateRedisRepository.findById("user-123")).thenReturn(Optional.of(profile));
 
-        Demographic demographic1 = new Demographic(), demographic2 = new Demographic();
-        demographic1.setRoommate(roommate);
-        demographic2.setRoommate(roommate2);
-        demographic1.setGender(Gender.MALE);
-        demographic2.setGender(Gender.MALE);
-        demographic1.setId(UUID.randomUUID().toString());
-        demographic2.setId(UUID.randomUUID().toString());
+        assertSame(profile, roommateService.getProfile("user-123"));
 
-        roommate.setDemographics(demographic1);
-        roommate2.setDemographics(demographic2);
+        verify(roommateRepository, never()).findById("user-123");
     }
 
     @Test
-    void loginUser() {
-        LoginRequest request = new LoginRequest();
-        request.setEmail("email@email.com");
-        request.setPassword("password123!");
-        when(roommateRepository.findRoommateBy(request.getEmail(),request.getPhoneNumber(),null)).thenReturn(Optional.of(roommate));
-        when(bCryptPasswordEncoder.matches(request.getPassword(),roommate.getPassword())).thenReturn(Objects.equals(request.getPassword(), roommate.getPassword()));
-        when(apiKeyManagementService.generateAccessAndRefreshToken()).thenReturn(new String[]{UUID.randomUUID().toString(),UUID.randomUUID().toString()});
-//        when(redisService.redisTemplate.opsForValue().set(roommate.getId(),roommate,60L)).thenReturn(null);
+    void loadsMongoProfileAndPopulatesCacheWhenCacheMisses() {
+        Roommate profile = Roommate.builder().id("user-123").build();
+        when(roommateRedisRepository.findById("user-123")).thenReturn(Optional.empty());
+        when(roommateRepository.findById("user-123")).thenReturn(Optional.of(profile));
 
-        ResponseTuple<ServiceResponse,Optional<Roommate>,String[]> responseTuple = roommateService.loginUser(request);
-        assertNotNull(responseTuple.getVal1());
-        assertNotNull(responseTuple.getVal2());
-        assertNotNull(responseTuple.getVal3());
+        assertSame(profile, roommateService.getProfile("user-123"));
+
+        verify(roommateRedisRepository).save(profile);
     }
 
     @Test
-    void getUserProfile() {
-        String id = UUID.randomUUID().toString();
-        roommate.setId(id);
-        when(redisService.retrieveFromCache(id)).thenReturn(Optional.of(roommate));
-        Roommate r = roommateService.getUserProfile(id).getVal2();
-        assertNotNull(r);
+    void authenticatesAuthorizedUsersAndIssuesTokensWhenMfaIsDisabled() {
+        Roommate profile = Roommate.builder()
+                .id("user-123")
+                .email("user@example.com")
+                .password("hashed-password")
+                .authorized(true)
+                .mfaActive(false)
+                .build();
+        when(roommateRepository.findByEmail(profile.getEmail())).thenReturn(Optional.of(profile));
+        when(encoder.matches("correct-password", "hashed-password")).thenReturn(true);
+        when(apiKeyManagementService.generateAccessAndRefreshToken("user-123"))
+                .thenReturn(Pair.of("access-token", "refresh-token"));
+        LoginRequest request = new LoginRequest(profile.getEmail(), "correct-password", 1234567890L);
+
+        var result = roommateService.loginUser(request).orElseThrow();
+
+        assertSame(profile, result.roommate());
+        assertEquals(Pair.of("access-token", "refresh-token"), result.tokens().orElseThrow());
     }
 
     @Test
-    void requestRoommate() {
-        String id1 = UUID.randomUUID().toString(), id2 = UUID.randomUUID().toString();
-        when(redisService.retrieveFromCache(id1)).thenReturn(Optional.of(roommate));
-        when(redisService.retrieveFromCache(id2)).thenReturn(Optional.of(roommate2));
-        Map<String,Object> map = Stream.of(roommate,roommate2).collect(Collectors.toMap(Roommate::getId, roommate1 -> roommate1));
-        lenient().when(roommateRepository.saveAll(List.of(roommate,roommate2))).thenReturn(null);
-        lenient().doNothing().when(redisService).saveAllToCache(map,DURATION);
+    void rejectsIncorrectPasswordWithoutIssuingTokens() {
+        Roommate profile = Roommate.builder()
+                .id("user-123")
+                .email("user@example.com")
+                .password("hashed-password")
+                .authorized(true)
+                .build();
+        when(roommateRepository.findByEmail(profile.getEmail())).thenReturn(Optional.of(profile));
+        when(encoder.matches("incorrect-password", "hashed-password")).thenReturn(false);
 
-        ServiceResponse response = roommateService.requestRoommate(id1,id2,null);
+        assertTrue(roommateService.loginUser(
+                new LoginRequest(profile.getEmail(), "incorrect-password", 1234567890L)).isEmpty());
 
-        assertEquals(ServiceResponse.SUCCESSFUL,response);
-        assertTrue(roommate.getRoommateRequests().size() >=1);
-        assertTrue(roommate2.getRoommateRequests().size() >=1);
+        verify(apiKeyManagementService, never()).generateAccessAndRefreshToken(any());
     }
 
     @Test
-    void removeRequest() {
-        String id = UUID.randomUUID().toString();
-        RoommateRequest request = new RoommateRequest(id,roommate,roommate2,null
-        ,RequestStatus.REJECTED, LocalDateTime.now().minusDays(3).toEpochSecond(ZoneOffset.UTC),null,null);
+    void appliesProfileFieldsUsingTheirEnumKeysAndPublishesTheUpdate() {
+        when(kafkaTopics.profileUpdates()).thenReturn("profile-updates");
+        Roommate profile = Roommate.builder().id("user-123").firstName("Before").build();
+        when(roommateRedisRepository.findById("user-123")).thenReturn(Optional.of(profile));
 
-        roommate.getRoommateRequests().add(request);
-        roommate2.getRoommateRequests().add(request);
+        Roommate updated = roommateService.updateProfile("user-123", Map.of("FIRST_NAME", "After"));
 
-        assertEquals(1,roommate.getRoommateRequests().size());
-        assertEquals(1,roommate2.getRoommateRequests().size());
-
-        when(roommateRequestRepository.findById(id)).thenReturn(Optional.of(request));
-        when(roommateRequestRepository.save(request)).thenReturn(request);
-        lenient().when(roommateRepository.saveAll(List.of(roommate,roommate2))).thenReturn(List.of(roommate,roommate2));
-
-        ServiceResponse response = roommateService.removeRequest(id);
-
-        assertEquals(0,roommate.getRoommateRequests().size());
-        assertEquals(0,roommate2.getRoommateRequests().size());
-        assertEquals(ServiceResponse.SUCCESSFUL,response);
-        assertEquals(RequestStatus.REJECTED,request.getRequestStatus());
+        assertEquals("After", updated.getFirstName());
+        verify(roommateRedisRepository).save(profile);
+        ArgumentCaptor<SideEffect<?>> sideEffectCaptor = ArgumentCaptor.forClass(SideEffect.class);
+        verify(messageBroker).produceSideEffectMessage(sideEffectCaptor.capture(), eq("profile-updates"));
+        assertEquals("UpdateProfileMessage", sideEffectCaptor.getValue().payloadType().getSimpleName());
     }
 
     @Test
-    void acceptRequest() {
-        String id = UUID.randomUUID().toString();
-        RoommateRequest request = new RoommateRequest(id,roommate,roommate2,null
-                ,RequestStatus.ACCEPTED, LocalDateTime.now().minusDays(3).toEpochSecond(ZoneOffset.UTC),null,null);
+    void createsRoommateRequestMessageUsingResolvedProfilesAndTrimmedText() throws Exception {
+        when(kafkaTopics.profileUpdates()).thenReturn("profile-updates");
+        Roommate requester = Roommate.builder().id("requester").build();
+        Roommate requested = Roommate.builder().id("requested").build();
+        when(roommateRedisRepository.findById("requester")).thenReturn(Optional.of(requester));
+        when(roommateRedisRepository.findById("requested")).thenReturn(Optional.of(requested));
+        RoommateMatchRequest request = new RoommateMatchRequest(
+                "requester", "requested", "  Hello there  ", com.roomies.api.enums.RequestStatus.PENDING);
 
-        roommate.getRoommateRequests().add(request);
-        roommate2.getRoommateRequests().add(request);
+        roommateService.requestRoommate(request);
 
-        assertEquals(1,roommate.getRoommateRequests().size());
-        assertEquals(1,roommate2.getRoommateRequests().size());
-
-        when(roommateRequestRepository.findById(id)).thenReturn(Optional.of(request));
-        when(roommateRequestRepository.save(request)).thenReturn(request);
-        lenient().when(roommateRepository.saveAll(List.of(roommate,roommate2))).thenReturn(List.of(roommate,roommate2));
-
-        ServiceResponse response = roommateService.acceptRequest(id);
-
-        assertEquals(1,roommate.getRoommateRequests().size());
-        assertEquals(1,roommate2.getRoommateRequests().size());
-        assertEquals(ServiceResponse.SUCCESSFUL,response);
-        assertEquals(RequestStatus.ACCEPTED,request.getRequestStatus());
+        ArgumentCaptor<SideEffect<?>> sideEffectCaptor = ArgumentCaptor.forClass(SideEffect.class);
+        verify(messageBroker).produceSideEffectMessage(sideEffectCaptor.capture(), eq("profile-updates"));
+        SideEffect<?> sideEffect = sideEffectCaptor.getValue();
+        assertEquals("CreateRoommateRequestMessage", sideEffect.payloadType().getSimpleName());
+        var payload = objectMapper.readTree((String) sideEffect.payload());
+        assertEquals("requested", payload.path("requestedId").asText());
+        assertEquals("requester", payload.path("requstingId").asText());
+        assertEquals("Hello there", payload.path("message").asText());
     }
 
     @Test
-    void incrementViewership() {
-        String id1 = UUID.randomUUID().toString(), id2 = UUID.randomUUID().toString();
-        when(redisService.retrieveFromCache(id1)).thenReturn(Optional.of(roommate));
-        when(redisService.retrieveFromCache(id2)).thenReturn(Optional.of(roommate2));
+    void ratingAnAccountIsIdempotentForTheSameRater() {
+        when(kafkaTopics.profileUpdates()).thenReturn("profile-updates");
+        Roommate profile = Roommate.builder().id("profile").build();
+        when(roommateRedisRepository.findById("profile")).thenReturn(Optional.of(profile));
 
-        ServiceResponse response = roommateService.incrementViewership(id1,id2);
-        assertEquals(ServiceResponse.SUCCESSFUL, response);
-        assertEquals(0,roommate.getViewersSet().size());
-        assertEquals(1,roommate2.getViewersSet().size());
-        assertTrue(roommate2.getViewersSet().contains(roommate));
+        roommateService.adjustRating("profile", "rater", Rating.ONE);
+        roommateService.adjustRating("profile", "rater", Rating.TWO);
+
+        assertEquals(Rating.ONE, profile.getRatings().get("rater"));
+        verify(roommateRedisRepository, org.mockito.Mockito.times(2)).save(profile);
     }
 
     @Test
-    void adjustRating() {
-        String id1 = UUID.randomUUID().toString(), id2 = UUID.randomUUID().toString();
-        Rating rating = Rating.UP;
-        Long currRating = roommate2.getTotalRating(), currPositiveRating = roommate2.getPositiveRating();
-        when(redisService.retrieveFromCache(id1)).thenReturn(Optional.of(roommate));
-        when(redisService.retrieveFromCache(id2)).thenReturn(Optional.of(roommate2));
+    void blockingAnotherUserUpdatesBothCachedProfiles() {
+        when(kafkaTopics.profileUpdates()).thenReturn("profile-updates");
+        Roommate blocker = Roommate.builder().id("blocker").build();
+        Roommate blocked = Roommate.builder().id("blocked").build();
+        when(roommateRedisRepository.findById("blocker")).thenReturn(Optional.of(blocker));
+        when(roommateRedisRepository.findById("blocked")).thenReturn(Optional.of(blocked));
 
-        ServiceResponse response = roommateService.adjustRating(id2,id1,rating);
-        assertEquals(ServiceResponse.SUCCESSFUL, response);
-        assertEquals(0,roommate.getRaterSet().size());
-        assertEquals(1,roommate2.getRaterSet().size());
-        assertTrue(roommate2.getRaterSet().contains(roommate));
-        assertEquals(currRating + 1, roommate2.getTotalRating());
-        assertEquals(currPositiveRating+1, roommate2.getPositiveRating());
+        roommateService.blockRoommate("blocker", new BlockRequest("blocked", "Not a match"));
 
-    }
-
-    @Test
-    void blockRoommate() {
-        String id1 = UUID.randomUUID().toString(), id2 = UUID.randomUUID().toString();
-        when(redisService.retrieveFromCache(id1)).thenReturn(Optional.of(roommate));
-        when(redisService.retrieveFromCache(id2)).thenReturn(Optional.of(roommate2));
-
-        ServiceResponse response = roommateService.blockRoommate(id1,id2,null);
-        assertEquals(ServiceResponse.SUCCESSFUL, response);
-        assertEquals(1,roommate.getBlockedRoommates().size());
-        assertEquals(0,roommate2.getBlockedRoommates().size());
-        assertTrue(roommate.getBlockedRoommates().containsKey(roommate2));
+        assertEquals("blocked", blocker.getBlockedUsers().iterator().next().blockedId());
+        assertEquals("blocker", blocked.getBlockedUsers().iterator().next().blockedId());
+        verify(roommateRedisRepository).save(blocker);
+        verify(roommateRedisRepository).save(blocked);
     }
 }
