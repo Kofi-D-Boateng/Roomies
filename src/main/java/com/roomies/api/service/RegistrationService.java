@@ -1,18 +1,18 @@
 package com.roomies.api.service;
 
-import com.google.gson.Gson;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.roomies.api.configuration.kafka.KafkaTopicsProperties;
 import com.roomies.api.enums.ServiceResponse;
 import com.roomies.api.model.AccountValidation;
 import com.roomies.api.model.request.RegistrationRequest;
-import com.roomies.api.model.roommate.Demographic;
-import com.roomies.api.model.roommate.Location;
-import com.roomies.api.model.roommate.Preference;
-import com.roomies.api.model.roommate.Roommate;
+import com.roomies.api.model.Demographic;
+import com.roomies.api.model.Location;
+import com.roomies.api.model.Roommate;
+import com.roomies.api.model.SideEffect;
 import com.roomies.api.repository.mongo.*;
-import lombok.AllArgsConstructor;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -22,68 +22,62 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Service
-@AllArgsConstructor
+@RequiredArgsConstructor
 @Slf4j
 public class RegistrationService {
 
-    private static final String EMAIL_VERIFICATION_TOPIC = "email-verification";
-    private static final String SUCCESSFUL_SIGNUP = "successful-signup";
     private static final Long VALIDATION_PERIOD = 10L;
 
-    @Autowired
-    RoommateRepository roommateRepository;
-    @Autowired
-    DemographicRepository demographicRepository;
-    @Autowired
-    LocationRepository locationRepository;
-    @Autowired
-    PreferenceRepository preferenceRepository;
-    @Autowired
-    AccountValidationRepository accountValidationRepository;
-    @Autowired
-    KafkaTemplate<String,String> kafkaTemplate;
-    @Autowired
-    BCryptPasswordEncoder hashEncoder;
+    private final RoommateRepository roommateRepository;
 
-    public static class Message {
-        private final String token;
-        private final Long validationPeriod;
+    private final AccountValidationRepository accountValidationRepository;
 
-        public Message(String token,Long validation_period){
-            this.token = token;
-            this.validationPeriod = validation_period;
-        }
-    }
+    private final DemographicRepository demographicRepository;
+
+    private final LocationRepository locationRepository;
+
+    private final ObjectMapper objectMapper;
+
+    private final MessageBroker messageBroker;
+    private final BCryptPasswordEncoder hashEncoder;
+
+    private final KafkaTopicsProperties kafkaTopics;
+
+    public record Message(String token, Long validationPeriod) {}
 
     public ServiceResponse registerNewUser(RegistrationRequest request) {
-        String uniqueIdHash = hashEncoder.encode(request.getGovernmentIdentification());
-        Optional<Roommate> optionalRoommate = roommateRepository.findByEmail(request.getEmail());
+        String uniqueIdHash = hashEncoder.encode(request.governmentIdentification());
+        Optional<Roommate> optionalRoommate = roommateRepository.findByEmail(request.email());
 
         if(optionalRoommate.isPresent()){
             return ServiceResponse.FAULTY_IDENTIFIERS;
         }
 
-        Roommate roommate = new Roommate();
-        roommate.setEmail(request.getEmail());
-        roommate.setPassword(hashEncoder.encode(request.getPassword()));
-        roommate.setSocialSecurityHash(uniqueIdHash);
-        roommate.setPhoneNumber(request.getPhoneNumber());
-        roommate.setDateOfBirth(request.getDateOfBirth());
-        roommate.setStudent(request.isAStudent());
-        roommate.setAuthorized(false);
-        roommate.setMfaActive(false);
-
+        Roommate roommate = Roommate.builder()
+                .email(request.email())
+                .password(hashEncoder.encode(request.password()))
+                .socialSecurity(uniqueIdHash)
+                .phoneNumber(request.phoneNumber())
+                .dateOfBirth(request.dateOfBirth())
+                .demographics(Demographic.builder().build())
+                .location(Location.builder().build())
+                .authorized(false)
+                .mfaActive(false)
+                .build();
 
         generateVerificationTokenAndSendEmail(roommate);
         return ServiceResponse.SUCCESSFUL;
     }
 
     private void generateVerificationTokenAndSendEmail(Roommate roommate) {
+        /*
+            TODO simplify method to only focus on sending verification token. Saving of the data should either be done
+            as an event or in caller method.
+         */
+
         String token = UUID.randomUUID().toString();
         AccountValidation validation = new AccountValidation();
-        Gson gson = new Gson();
 
-        validation.setRoommate(roommate);
         validation.setVerificationToken(token);
         validation.setValidFor(LocalDateTime.now().plusMinutes(VALIDATION_PERIOD).toEpochSecond(ZoneOffset.UTC));
 
@@ -91,19 +85,19 @@ public class RegistrationService {
         locationRepository.save(roommate.getLocation());
 
         roommateRepository.save(roommate);
+        validation.setUserId(roommate.getId());
         accountValidationRepository.save(validation);
 
-        Demographic demographic = roommate.getDemographics();
-        Location location = roommate.getLocation();
-
-        demographic.setRoommate(roommate);
-        location.setRoommate(roommate);
-        demographicRepository.save(roommate.getDemographics());
-        locationRepository.save(roommate.getLocation());
-
         log.info("Saved New User {} and generated token {} to database... Sending token to be emailed for verification",roommate.getEmail(),token);
-        kafkaTemplate.send(EMAIL_VERIFICATION_TOPIC,gson.toJson(new Message(token,VALIDATION_PERIOD)));
-        log.info("Successfully sent token to {} channel to for registration",EMAIL_VERIFICATION_TOPIC);
+        String message;
+        try {
+            message = objectMapper.writeValueAsString(new Message(token, VALIDATION_PERIOD));
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Could not serialize email verification message", exception);
+        }
+        messageBroker.produceSideEffectMessage(
+                new SideEffect<>(token, message, Message.class), kafkaTopics.emailVerification());
+        log.info("Successfully sent token to {} channel to for registration", kafkaTopics.emailVerification());
 
     }
 
@@ -114,7 +108,8 @@ public class RegistrationService {
             return ServiceResponse.FAULTY_TOKEN;
         }
         AccountValidation validation = accountValidation.get();
-        Roommate roommate = validation.getRoommate();
+        Roommate roommate = roommateRepository.findById(validation.getUserId())
+                .orElseThrow(() -> new IllegalStateException("Validated user no longer exists"));
         Long currentTimeStamp = LocalDateTime.now().toEpochSecond(ZoneOffset.UTC);
         if(currentTimeStamp >= validation.getValidFor()){
             return ServiceResponse.UNSUCCESSFUL;
@@ -124,7 +119,8 @@ public class RegistrationService {
         accountValidationRepository.save(validation);
         roommateRepository.save(roommate);
         log.info("Successfully authenticated user and token. Saving to database....");
-        kafkaTemplate.send(SUCCESSFUL_SIGNUP,roommate.getId());
+        messageBroker.produceSideEffectMessage(
+                new SideEffect<>(roommate.getId(), roommate.getId(), String.class), kafkaTopics.successfulSignup());
         return ServiceResponse.SUCCESSFUL;
     }
 }

@@ -37,9 +37,4 @@ public class RequestContext implements RequestLimitingContext {
     public void incrementLoginAttempts() {
         this.exceededAttempts++;
     }
-
-    @Override
-    public void resetBlockedTimeStamp() {
-
-    }
 }

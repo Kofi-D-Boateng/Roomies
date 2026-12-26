@@ -2,6 +2,7 @@ package com.roomies.api.util.custom;
 
 import com.roomies.api.util.custom.interfaces.Trie;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -31,101 +32,71 @@ public class SearchTrie implements Trie {
 
     @Override
     public void insert(String wordToInsert) {
-        if(wordToInsert.trim().length() == 0) return;
+        if(wordToInsert == null || wordToInsert.trim().isEmpty()) return;
         SearchTrieNode node = root;
         for(Character ch:wordToInsert.toCharArray()){
-            node.getFinishedWords().add(wordToInsert);
             if(!node.getValues().containsKey(ch)){
                 node.getValues().putIfAbsent(ch,new SearchTrieNode());
             }
             node = (SearchTrieNode) node.getValues().get(ch);
-//            node.getFinishedWords().add(wordToInsert);
+            node.getFinishedWords().add(wordToInsert);
+        }
+        if (!node.isEnd()) {
+            size++;
         }
         node.setEnd(true);
-        size++;
     }
 
     @Override
     public void insert(List<String> prefixes) {
-        if(prefixes == null || prefixes.size() == 0) return;
-        for(String prefix: prefixes){
-            SearchTrieNode node = root;
-            for(Character ch:prefix.toCharArray()){
-                node.getFinishedWords().add(prefix);
-                if(!node.getValues().containsKey(ch)){
-                    node.getValues().putIfAbsent(ch,new SearchTrieNode());
-                }
-                node = (SearchTrieNode) node.getValues().get(ch);
-//            node.getFinishedWords().add(wordToInsert);
-            }
-            node.setEnd(true);
-            size++;
+        if (prefixes != null) {
+            prefixes.forEach(this::insert);
         }
     }
 
     @Override
     public void insert(String[] prefixes) {
-        if(prefixes == null) return;
-        for(String prefix: prefixes){
-            SearchTrieNode node = root;
-            for(Character ch:prefix.toCharArray()){
-                node.getFinishedWords().add(prefix);
-                if(!node.getValues().containsKey(ch)){
-                    node.getValues().putIfAbsent(ch,new SearchTrieNode());
-                }
-                node = (SearchTrieNode) node.getValues().get(ch);
-//            node.getFinishedWords().add(wordToInsert);
+        if (prefixes != null) {
+            for (String prefix : prefixes) {
+                insert(prefix);
             }
-            node.setEnd(true);
-            size++;
         }
     }
 
     @Override
     public void delete(String prefix) {
-        if(prefix.trim().length() == 0) return;
+        if (prefix == null || prefix.trim().isEmpty()) return;
         SearchTrieNode node = root;
+        List<SearchTrieNode> path = new ArrayList<>();
         for(Character ch:prefix.toCharArray()){
             if(!node.getValues().containsKey(ch)){
                 return;
             }
             node = (SearchTrieNode) node.getValues().get(ch);
+            path.add(node);
+        }
+        if (!node.isEnd()) {
+            return;
         }
         node.setEnd(false);
         size--;
+        path.forEach(pathNode -> pathNode.getFinishedWords().remove(prefix));
     }
 
     @Override
     public void delete(String[] prefixes) {
-        if(prefixes == null) return;
-        for(String prefix: prefixes){
-            SearchTrieNode node = root;
-            for(Character ch:prefix.toCharArray()){
-                if(!node.getValues().containsKey(ch)){
-                    return;
-                }
-                node = (SearchTrieNode) node.getValues().get(ch);
+        if (prefixes != null) {
+            for (String prefix : prefixes) {
+                delete(prefix);
             }
-            node.setEnd(false);
-            size--;
         }
     }
 
     @Override
     public void delete(List<String> prefixes) {
-        if(prefixes == null || prefixes.size() == 0) return;
-        for(String prefix: prefixes){
-            SearchTrieNode node = root;
-            for(Character ch:prefix.toCharArray()){
-                if(!node.getValues().containsKey(ch)){
-                    return;
-                }
-                node = (SearchTrieNode) node.getValues().get(ch);
-            }
-            node.setEnd(false);
-            size--;
+        if (prefixes != null) {
+            prefixes.forEach(this::delete);
         }
-
     }
 
     @Override
@@ -133,9 +104,9 @@ public class SearchTrie implements Trie {
         SearchTrieNode node = root;
         char[] prefixArr = prefix.toCharArray();
         for(Character character: prefixArr){
-            if(!node.getValues().containsKey(character)) return null;
+            if(!node.getValues().containsKey(character)) return Set.of();
             node = (SearchTrieNode) node.getValues().get(character);
         }
-        return node.getFinishedWords();
+        return Set.copyOf(node.getFinishedWords());
     }
 }

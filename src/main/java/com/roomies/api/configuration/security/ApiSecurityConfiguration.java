@@ -1,98 +1,115 @@
 package com.roomies.api.configuration.security;
 
-
-import com.roomies.api.middleware.RateLimiterInterceptor;
-import com.roomies.api.middleware.RoommateLocationInterceptor;
-import com.roomies.api.middleware.TokenValidatorInterceptor;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.roomies.api.middleware.AccessTokenAuthenticationFilter;
+import com.roomies.api.middleware.GeolocationFilter;
+import com.roomies.api.middleware.RateLimitFilter;
+import jakarta.servlet.Filter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
-import org.springframework.security.web.authentication.logout.LogoutFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.Arrays;
-import java.util.Collections;
 
 @Configuration
 @EnableWebSecurity
 public class ApiSecurityConfiguration {
 
-    @Value("${api.version}")
-    private String apiVersion;
-    @Autowired
-    TokenValidatorInterceptor tokenValidatorInterceptor;
-    @Autowired
-    RoommateLocationInterceptor roommateLocationInterceptor;
-    @Autowired
-    RateLimiterInterceptor rateLimiterInterceptor;
+    @Bean
+    BCryptPasswordEncoder hashEncoder(){
+        return new BCryptPasswordEncoder(10);
+    }
 
     @Bean
-    CorsConfigurationSource corsConfigurationSource(){
+    ObjectMapper objectMapper(Jackson2ObjectMapperBuilder objectMapperBuilder) {
+        return objectMapperBuilder
+                .featuresToDisable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .build();
+    }
+
+    @Bean
+    CorsConfigurationSource corsConfigurationSource(
+            @Value("${api.cors.allowed-origins:*}") String allowedOrigins) {
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(Collections.singletonList("*"));
-        config.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE"));
-        config.setAllowedHeaders(Arrays.asList("X-Forwarded-For", "X-Real-IP", "Authorization","UserAgent"));
+        config.setAllowedOrigins(Arrays.stream(allowedOrigins.split(","))
+                .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
+                .toList());
+        config.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+        config.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "Accept"));
         config.setMaxAge(3600L);
+
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/*",config);
+        source.registerCorsConfiguration("/**", config);
         return source;
     }
 
     @Bean
-    @Order(1)
-    public FilterRegistrationBean<RateLimiterInterceptor> rateLimiterInterceptorFilterRegistrationBean(){
-        FilterRegistrationBean<RateLimiterInterceptor> registrationBean = new FilterRegistrationBean<>();
-        registrationBean.setFilter(rateLimiterInterceptor);
-        registrationBean.addUrlPatterns("/*");
-        return registrationBean;
+    FilterRegistrationBean<RateLimitFilter> rateLimitFilterRegistration(RateLimitFilter filter) {
+        return disableServletRegistration(filter);
     }
 
     @Bean
-    @Order(2)
-    public FilterRegistrationBean<RoommateLocationInterceptor> roommateLocationInterceptorFilterRegistrationBean(){
-        FilterRegistrationBean<RoommateLocationInterceptor> registrationBean = new FilterRegistrationBean<>();
-        registrationBean.setFilter(roommateLocationInterceptor);
-        registrationBean.addUrlPatterns("/*");
-        return registrationBean;
+    FilterRegistrationBean<GeolocationFilter> geolocationFilterRegistration(GeolocationFilter filter) {
+        return disableServletRegistration(filter);
     }
 
     @Bean
-    @Order(3)
-    public FilterRegistrationBean<TokenValidatorInterceptor> tokenValidatorInterceptorFilterRegistrationBean(){
-        FilterRegistrationBean<TokenValidatorInterceptor> registrationBean = new FilterRegistrationBean<>();
-        String roommatePattern = String.format("/api/%s/roommate/*",apiVersion);
-        String searchPattern = String.format("/api/%s/search/*",apiVersion);
-        registrationBean.setFilter(tokenValidatorInterceptor);
-        registrationBean.addUrlPatterns(roommatePattern,searchPattern);
-        return registrationBean;
+    FilterRegistrationBean<AccessTokenAuthenticationFilter> accessTokenFilterRegistration(
+            AccessTokenAuthenticationFilter filter) {
+        return disableServletRegistration(filter);
     }
 
     @Bean
-    SecurityFilterChain apiSecuredFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain apiSecurityFilterChain(
+            HttpSecurity http,
+            CorsConfigurationSource corsConfigurationSource,
+            RateLimitFilter rateLimitFilter,
+            GeolocationFilter geolocationFilter,
+            AccessTokenAuthenticationFilter accessTokenAuthenticationFilter,
+            @Value("${api.version}") String apiVersion) throws Exception {
+        String apiPrefix = "/api/" + apiVersion;
+
         return http
-                .authorizeHttpRequests(auth ->{
-                    auth.anyRequest().permitAll();
-                })
-                .sessionManagement(session->{
-                    session.sessionCreationPolicy(SessionCreationPolicy.STATELESS);
-                })
-                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                        .requestMatchers(apiPrefix + "/auth/**", apiPrefix + "/registration/**").permitAll()
+                        .anyRequest().authenticated())
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                .sessionManagement(session -> session
+                        .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .cors(cors -> cors.configurationSource(corsConfigurationSource))
                 .csrf(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
+                .logout(AbstractHttpConfigurer::disable)
+                .requestCache(AbstractHttpConfigurer::disable)
+                .addFilterBefore(rateLimitFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(geolocationFilter, RateLimitFilter.class)
+                .addFilterAfter(accessTokenAuthenticationFilter, GeolocationFilter.class)
                 .build();
     }
 
-
+    private <T extends Filter> FilterRegistrationBean<T> disableServletRegistration(T filter) {
+        FilterRegistrationBean<T> registration = new FilterRegistrationBean<>();
+        registration.setFilter(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
 }

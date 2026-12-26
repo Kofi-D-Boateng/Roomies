@@ -1,218 +1,309 @@
 package com.roomies.api.service;
 
-
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.roomies.api.enums.ServiceResponse;
-import com.roomies.api.enums.Unit;
-import com.roomies.api.model.DTO.MaskedRoommateDTO;
+import com.roomies.api.enums.SearchMode;
+import com.roomies.api.enums.StreetAbbreviation;
+import com.roomies.api.model.GenericAddressInformation;
+import com.roomies.api.model.Roommate;
+import com.roomies.api.model.request.BlockRequest;
 import com.roomies.api.model.request.SearchRequest;
-import com.roomies.api.model.roommate.Location;
-import com.roomies.api.model.roommate.Roommate;
-import com.roomies.api.repository.mongo.DemographicRepository;
-import com.roomies.api.repository.mongo.LocationRepository;
-import com.roomies.api.repository.mongo.RoommateRepository;
-import com.roomies.api.util.custom.AddressNode;
+import com.roomies.api.service.location.AddressMappingService;
+import com.roomies.api.util.Utils;
 import com.roomies.api.util.custom.AddressTrie;
-import com.roomies.api.util.custom.ResponseTuple;
-import com.roomies.api.util.external.enums.GoogleStatus;
-import com.roomies.api.util.external.google.GoogleMaps;
-import com.roomies.api.util.external.google.Prediction;
-import com.roomies.api.util.external.google.results.AddressComponent;
-import com.roomies.api.util.external.google.results.GeocodingResult;
-import com.roomies.api.util.external.google.results.Result;
-import lombok.AllArgsConstructor;
-import lombok.NoArgsConstructor;
 import lombok.NonNull;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
+import lombok.RequiredArgsConstructor;
 
-import java.util.*;
+import org.bson.Document;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationOperation;
+import org.springframework.data.mongodb.core.aggregation.AggregationResults;
+import org.springframework.data.mongodb.core.geo.GeoJsonPoint;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
-@AllArgsConstructor
-@NoArgsConstructor
 @Service
-@Slf4j
+@RequiredArgsConstructor
 public class SearchService {
 
-    private static final long MAXIMUM_QUERY_LIFETIME = 10L; // Each query will be stored in the cache for the value of this in minutes;
-    private static final double EARTH_RADIUS_MILES = 3958.8;
-    private static final double EARTH_RADIUS_KILOMETERS = 6371.0;
-    private static final AddressTrie addressTrie = new AddressTrie();
-    @Autowired
-    RedisService redisService;
-    @Autowired
-    LocationRepository locationRepository;
-    @Autowired
-    RoommateRepository roommateRepository;
-    @Autowired
-    DemographicRepository demographicRepository;
-    @Autowired
-    AnalyticService analyticService;
-    @Autowired
-    ObjectMapper objectMapper;
-    @Autowired
-    GoogleMaps googleMaps;
+    private static final String ROOMMATE_COLLECTION = "Roommates";
+    private static final String GEOCODE_CACHE_PREFIX = "roomies:search:geocode:";
+    private static final String RESULT_CACHE_PREFIX = "roomies:search:results:";
+    private static final long RESULT_CACHE_MINUTES = 10L;
+    private static final long GEOCODE_CACHE_MINUTES = 24L * 60L;
+    private static final double METERS_PER_MILE = 1609.344;
 
-    public Set<String> retrieveMatchedPatterns(@NonNull String value){
-        String[] addressParts = value.contains(",") ? value.split(",") : value.split(" ");
-        String address = googleMaps.buildSearchableString(addressParts);
-        log.info("Beginning Search for address string {}",address);
-        Set<String> addresses = addressTrie.getMatches(address);
-        log.info("Matches for address: {}",addresses);
-        if(addresses == null || addresses.size() == 0){
-            log.warn("No matches where found in address trie.... sourcing external api....");
-            List<Prediction> predictions = googleMaps.addressAutocompletion(value);
-            if(predictions == null) return new HashSet<>();
-            addresses = predictions.stream().map(Prediction::getDescription).collect(Collectors.toSet());
-            for(String word:addresses){
-                String insertableAddress = googleMaps.buildSearchableString(word.split(","));
-                String[] stringParts = insertableAddress.split(" ");
-                if(addressTrie.containsPrefix(insertableAddress)){
-                    log.info("Address '{}' is already in Trie... continuing to next word",insertableAddress);
-                }else{
-                    addressTrie.insert(insertableAddress,0.0,0.0,stringParts[stringParts.length-1]);
-                }
-            }
+    private final AddressTrie addressTrie = new AddressTrie();
+    private final RedisService redisService;
+    private final RoommateService roommateService;
+    private final MongoTemplate mongoTemplate;
+    private final AddressMappingService addressMappingService;
+    private final ObjectMapper objectMapper;
+    @Value("${roomies.search.mode:MVP1}")
+    private final SearchMode searchMode;
+    @Value("${roomies.search.atlas-index:roommate-search}")
+    private final String atlasIndexName;
+
+    public Set<String> retrieveMatchedPatterns(@NonNull String value) {
+        String normalizedAddress = buildSearchableString(value);
+        Set<String> addresses = addressTrie.getMatches(normalizedAddress);
+        if (!addresses.isEmpty()) {
+            return addresses;
         }
+
+        List<String> predictions = addressMappingService.getAutocompleteSuggestions(value);
+
+        if (predictions.isEmpty()) {
+            return Set.of();
+        }
+
+        addresses = predictions.stream().collect(Collectors.toSet());
+        addresses.forEach(address -> addressTrie.insert(
+                buildSearchableString(address),
+                0.0,
+                0.0,
+                address.split("[, ]+")[address.split("[, ]+").length - 1]));
+
         return addresses;
     }
 
-    /**
-     *
-     * @param request A Search Request generated by the user
-     * @return ResponseTuple[ServiceResponse, Set[MaskedRoommateDTO] || null , null] - The response tuple will return contain the gather result for the search of roommates based on what was requested.
-     */
-    public ResponseTuple<ServiceResponse,Set<MaskedRoommateDTO>,Object> findRoommates(@NonNull String id,@NonNull SearchRequest request){
-        request.setAddress(googleMaps.buildSearchableString(request.getAddress().split(" ")));
-        String key = request.generateHashKey();
-        Set<MaskedRoommateDTO> maskedRoommateDTOSet;
-        log.info("Initial Cache check for computed query results for address: {}",request.getAddress());
-        Optional<Object> optional = redisService.retrieveFromCache(key);
-        if(optional.isPresent()){
-            Set<MaskedRoommateDTO> list = objectMapper.convertValue(optional.get(), new TypeReference<Set<MaskedRoommateDTO>>() {});
-            return new ResponseTuple<>(ServiceResponse.SUCCESSFUL,list,null);
-        }else{
-            log.info("Cache Miss.... Beginning query...");
-            /**
-             * STEP ONE: CHECK ADDRESS TRIE FOR COORDS
-             * STEP TWO: IF COORDS ARE NOT THERE USE GOOGLE API TO GET FORMATTED ADDRESS AND COORDINATES THEN ADD TO TRIE
-             * STEP TWO: INSERT THESE COORDINATES INTO THE TREE
-             * STEP THREE: GENERATE THE MASKED ROOMMATES BY QUERYING FROM MONGODB
-             * STEP FOUR: INSERT THE SET WITH THE REQUEST HASHKEY FOR QUICK RETRIEVAL
-             * STEP FIVE: RETURN MASKED SET
-             */
-            Roommate user;
-            double lat;
-            double lon;
-            String locale;
-            AddressNode addressNode = addressTrie.getNode(request.getAddress());
-            log.info("ADDRESS NODE:{}",addressNode);
-            if(addressNode == null || (addressNode.getLatitude() <= 0 && addressNode.getLongitude() <= 0)){
-                GeocodingResult result = googleMaps.lookupAddressByName(request.getAddress());
-                List<Result> results = result.getResults();
-                if(!result.getStatus().equals(GoogleStatus.OK.getValue())) return new ResponseTuple<>(ServiceResponse.UNSUCCESSFUL,null,null);
-                com.roomies.api.util.external.google.results.Location locationCoord = results.get(0).getGeometry().getLocation();
-                List<AddressComponent> addressComponents = results.get(0).getAddressComponent();
-                String parsedAddress = googleMaps.buildSearchableString(results.get(0).getFormattedAddress().split(","));
-                locale = addressComponents.get(addressComponents.size()-3).getShortName();
-                lat = locationCoord.getLatitude();
-                lon = locationCoord.getLongitude();
-                if(addressTrie.containsPrefix(parsedAddress)) addressTrie.updateNode(parsedAddress,lat,lon,locale);
-                else addressTrie.insert(parsedAddress,lat,lon,locale);
-            }else{
-                lat = addressNode.getLatitude();
-                lon = addressNode.getLongitude();
-                locale = addressNode.getLocale();
-            }
+    public Map<String, Object> findRoommates(@NonNull String id, @NonNull SearchRequest request) {
+        int offset = resolveOffset(request.nextToken());
 
-            double[] latLngCoords = generateBoxBoundaries(lat, lon, request.getDistance(), Objects.equals(locale, "US") ? Unit.IMPERIAL:Unit.METRIC);
-            log.info("Querying database for potential roommates....");
-            Optional<List<Location>> locationOptional = locationRepository.findLocationsWithinRange(latLngCoords[0],latLngCoords[1],latLngCoords[2],latLngCoords[3]);
-            Optional<Object> potentialUser = redisService.retrieveFromCache(id);
-            if(potentialUser.isEmpty()){
-                Optional<Roommate> potentialUserMongo = roommateRepository.findById(id);
-                if(potentialUserMongo.isEmpty()){
-                    log.warn("Could not find id: {} when querying mongo or cache....",id);
-                    return new ResponseTuple<>(ServiceResponse.UNSUCCESSFUL,null,null);
-                }
-                else user = potentialUserMongo.get();
-            }else{
-                user = (Roommate) potentialUser.get();
-            }
+        Roommate requester = roommateService.getProfile(id);
+        Map<String, Object> requesterFilter = buildRequesterFilter(id, requester);
+        List<AggregationOperation> pipeline = new ArrayList<>();
+        String mongoQueryType;
+        Document queryDefinition;
 
-            if(locationOptional.isEmpty()) return new ResponseTuple<>(ServiceResponse.UNSUCCESSFUL,null,null);
-
-            List<Location> locations = locationOptional.get();
-            maskedRoommateDTOSet = locations.stream()
-                    .filter(location -> location.getRoommate().isAuthorized()
-                            && !Objects.equals(location.getRoommate().getId(), id)
-                            && (!location.getRoommate().getBlockedRoommates().containsKey(user) && !user.getBlockedRoommates().containsKey(location.getRoommate()))
-                            && calculateDistance(location.getLatitude(),location.getLongitude(),lat,lon,Objects.equals(locale, "US") ? Unit.IMPERIAL:Unit.METRIC) <= request.getDistance())
-                    .map(location -> objectMapper.convertValue(location.getRoommate(), MaskedRoommateDTO.class))
-                    .collect(Collectors.toSet());
+        if (searchMode == SearchMode.MVP1) {
+            Document searchStage = buildAtlasSearch(normalizeAddress(request.address()));
+            Document sortStage = new Document("searchScore", -1).append("_id", 1);
+            pipeline.add(context -> new Document("$search", searchStage));
+            pipeline.add(context -> new Document("$match", requesterFilter));
+            pipeline.add(context -> new Document("$addFields",
+                    new Document("searchScore", new Document("$meta", "searchScore"))));
+            pipeline.add(context -> new Document("$sort", sortStage));
+            mongoQueryType = "$search";
+            queryDefinition = new Document("$search", searchStage)
+                    .append("$match", requesterFilter)
+                    .append("$addFields", new Document("searchScore", new Document("$meta", "searchScore")))
+                    .append("$sort", sortStage);
+        } else {
+            GeoJsonPoint searchPoint = resolveSearchPoint(request);
+            double maximumDistance = distanceInMeters(request.distance());
+            Document geoNearStage = new Document("near", searchPoint)
+                    .append("key", "location.geoPoint")
+                    .append("distanceField", "distanceMeters")
+                    .append("maxDistance", maximumDistance)
+                    .append("spherical", true)
+                    .append("query", requesterFilter);
+            Document sortStage = new Document("distanceMeters", 1).append("_id", 1);
+            pipeline.add(context -> new Document("$geoNear", geoNearStage));
+            pipeline.add(context -> new Document("$sort", sortStage));
+            mongoQueryType = "$geoNear";
+            queryDefinition = new Document("$geoNear", new Document("near",
+                    new Document("type", "Point")
+                            .append("coordinates", List.of(searchPoint.getX(), searchPoint.getY())))
+                    .append("key", "location.geoPoint")
+                    .append("distanceField", "distanceMeters")
+                    .append("maxDistance", maximumDistance)
+                    .append("spherical", true)
+                    .append("query", requesterFilter))
+                    .append("$sort", sortStage);
         }
 
+        Document paginationFacet = buildPaginationFacet(offset, request.pageSize());
+        pipeline.add(context -> new Document("$facet", paginationFacet));
 
-        ResponseTuple<ServiceResponse,Set<MaskedRoommateDTO>,Object> responseTuple = new ResponseTuple<>(ServiceResponse.SUCCESSFUL,maskedRoommateDTOSet,null);
-        redisService.saveToCache(key,maskedRoommateDTOSet,MAXIMUM_QUERY_LIFETIME);
-        analyticService.processSearch(id,request);
-        return responseTuple;
+        String cacheKey = resultCacheKey(mongoQueryType, queryDefinition, paginationFacet);
+        Optional<Map<String, Object>> cachedResponse = getCachedResponse(cacheKey);
+        if (cachedResponse.isPresent()) {
+            return cachedResponse.get();
+        }
+
+        Aggregation aggregation = Aggregation.newAggregation(pipeline);
+        AggregationResults<Document> results =
+                mongoTemplate.aggregate(aggregation, ROOMMATE_COLLECTION, Document.class);
+        Map<String, Object> response = buildResponse(results.getUniqueMappedResult());
+
+        redisService.insert(cacheKey, response, RESULT_CACHE_MINUTES);
+        return response;
     }
 
-    /**
-     * @param latitude Latitude of location
-     * @param longitude  Longitude of location
-     * @param distance  The maximum distance the user can be within the box
-     * @return double[] - Returns an array of boundaries that will create a box around our coordinates represented as [minLat,maxLat,minLon,maxLon]
-     */
-    private double[] generateBoxBoundaries(double latitude, double longitude, double distance, Unit unit) {
-        double earthRadius = unit == Unit.IMPERIAL ? EARTH_RADIUS_MILES : EARTH_RADIUS_KILOMETERS;
-
-        double angularDistance = distance / earthRadius;
-
-        double radianLat = Math.toRadians(latitude);
-        double radianLon = Math.toRadians(longitude);
-
-        double minLat = radianLat - angularDistance;
-        double maxLat = radianLat + angularDistance;
-
-        double deltaLon = Math.asin(Math.sin(angularDistance) / Math.cos(radianLat));
-        double minLon = radianLon - deltaLon;
-        double maxLon = radianLon + deltaLon;
-
-        // Convert back to degrees
-        minLat = Math.toDegrees(minLat);
-        maxLat = Math.toDegrees(maxLat);
-        minLon = Math.toDegrees(minLon);
-        maxLon = Math.toDegrees(maxLon);
-
-        return new double[]{minLat, maxLat, minLon, maxLon};
+    private Document buildAtlasSearch(String address) {
+        Document textSearch = new Document("text", new Document("query", address)
+                .append("path", List.of(
+                        "location.formattedAddress",
+                        "location.addressLines",
+                        "location.buildingName",
+                        "location.streetNumber",
+                        "location.street",
+                        "location.unit",
+                        "location.subLocality",
+                        "location.subAdministrativeArea",
+                        "location.locality",
+                        "location.administrativeArea",
+                        "location.postalCode",
+                        "location.country",
+                        "location.countryCode")));
+        return new Document("index", atlasIndexName)
+                .append("compound", new Document("must", List.of(textSearch)));
     }
 
-    /**
-     * @param latitude Latitude of a user's location
-     * @param longitude Longitude of a user's location
-     * @param latitude1 Latitude of google-searched location
-     * @param longitude1 Longitude of google-searched location
-     * @param unit Unit to measure in
-     * @return distance - The calculated distance from the
-     */
-    private double calculateDistance(double latitude,double longitude,double latitude1,double longitude1,Unit unit){
-        double earthRadius = unit == Unit.IMPERIAL ? EARTH_RADIUS_MILES : EARTH_RADIUS_KILOMETERS;
-        double latRad = Math.toRadians(latitude);
-        double lonRad = Math.toRadians(longitude);
-        double lat1Rad = Math.toRadians(latitude1);
-        double lon1Rad = Math.toRadians(longitude1);
+    private Map<String, Object> buildRequesterFilter(String id, Roommate requester) {
+        List<Object> blockedIds = requester.getBlockedUsers() == null
+                ? List.of()
+                : requester.getBlockedUsers().stream()
+                        .map(BlockRequest::blockedId)
+                        .map(Utils::toMongoId)
+                        .sorted(Comparator.comparing(Object::toString))
+                        .toList();
 
-        double distanceLongitude = lon1Rad - lonRad;
-        double distanceLatitude = lat1Rad - latRad;
+        Document idFilter = new Document("$ne", Utils.toMongoId(id));
+        if (!blockedIds.isEmpty()) {
+            idFilter.append("$nin", blockedIds);
+        }
 
-        double a = Math.pow(Math.sin(distanceLatitude/2),2) + Math.cos(latRad) * Math.cos(lat1Rad) * Math.pow(Math.sin(distanceLongitude/2),2);
-        double c = 2 * Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+        Map<String, Object> filter = new LinkedHashMap<>();
+        filter.put("authorized", true);
+        filter.put("_id", idFilter);
+        filter.put("blockedUsers.blockedId", new Document("$ne", id));
+        return filter;
+    }
 
-        return earthRadius * c;
+    private Document buildPaginationFacet(int offset, int pageSize) {
+        List<Document> roommatePipeline = List.of(
+                new Document("$skip", offset),
+                new Document("$limit", pageSize),
+                new Document("$project", Utils.roommateSearchProjection()));
+        List<Document> nextTokenPipeline = List.of(
+                new Document("$skip", offset + pageSize),
+                new Document("$limit", 1),
+                new Document("$project", new Document("_id", 0)
+                        .append("value", new Document("$literal", Integer.toString(offset + pageSize)))));
+
+        return new Document("roommates", roommatePipeline)
+                .append("nextToken", nextTokenPipeline);
+    }
+
+    private Map<String, Object> buildResponse(Document facetResult) {
+        if (facetResult == null) {
+            throw new IllegalStateException("Search aggregation did not return a facet result");
+        }
+        List<?> roommates = requireList(facetResult, "roommates");
+        List<?> nextTokenCandidates = requireList(facetResult, "nextToken");
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        String nextToken = null;
+        if (!nextTokenCandidates.isEmpty()) {
+            if (!(nextTokenCandidates.get(0) instanceof Document nextTokenDocument)) {
+                throw new IllegalStateException("Search aggregation returned an invalid nextToken facet");
+            }
+            nextToken = nextTokenDocument.getString("value");
+        }
+        response.put("nextToken", nextToken);
+        response.put("roommates", roommates);
+        return response;
+    }
+
+    private List<?> requireList(Document document, String key) {
+        Object value = document.get(key);
+        if (value instanceof List<?> list) {
+            return list;
+        }
+        throw new IllegalStateException("Search aggregation returned an invalid " + key + " facet");
+    }
+
+    private GeoJsonPoint resolveSearchPoint(SearchRequest request) {
+        if (request.latitude() != null && request.longitude() != null) {
+            return new GeoJsonPoint(request.longitude(), request.latitude());
+        }
+
+        String address = normalizeAddress(request.address());
+        String cacheKey = GEOCODE_CACHE_PREFIX + Utils.sha256(address);
+        return redisService.get(cacheKey)
+                .map(value -> objectMapper.convertValue(value, Coordinate.class))
+                .map(Coordinate::toPoint)
+                .orElseGet(() -> getGeoJsonPoint(address, cacheKey));
+    }
+
+    private GeoJsonPoint getGeoJsonPoint(String address, String cacheKey) {
+        GenericAddressInformation addressInformation;
+        try {
+            addressInformation = addressMappingService.mapAddress(address);
+        } catch (IllegalStateException exception) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Could not resolve the search location",
+                    exception);
+        }
+        GeoJsonPoint point = addressInformation.geoPoint();
+        if (point == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Could not resolve coordinates for the search location");
+        }
+        Coordinate coordinate = new Coordinate(point.getY(), point.getX());
+        redisService.insert(cacheKey, coordinate, GEOCODE_CACHE_MINUTES);
+        return point;
+    }
+
+    private Optional<Map<String, Object>> getCachedResponse(String cacheKey) {
+        return redisService.get(cacheKey)
+                .map(value -> objectMapper.convertValue(value, new TypeReference<Map<String, Object>>() {}));
+    }
+
+    private String resultCacheKey(
+            String mongoQueryType,
+            Document queryDefinition,
+            Document paginationFacet) {
+        Document effectiveQuery = new Document("collection", ROOMMATE_COLLECTION)
+                .append("mongoQueryType", mongoQueryType)
+                .append("query", queryDefinition)
+                .append("facet", paginationFacet);
+        return RESULT_CACHE_PREFIX + mongoQueryType + ":" + Utils.sha256(effectiveQuery.toJson());
+    }
+
+    private String normalizeAddress(String address) {
+        return buildSearchableString(address).trim();
+    }
+
+    private String buildSearchableString(String address) {
+        return Arrays.stream(address.split("[,\\s]+"))
+                .map(StreetAbbreviation::abbreviate)
+                .filter(part -> !(part.trim().length() == 3 && part.contains("USA"))
+                        && !(part.trim().length() == 5 && part.matches("\\d+")))
+                .collect(Collectors.joining(" "));
+    }
+
+    private int resolveOffset(String nextToken) {
+        if (nextToken == null) {
+            return 0;
+        }
+        return Integer.parseInt(nextToken);
+    }
+
+    private double distanceInMeters(double distance) {
+        return distance * METERS_PER_MILE;
+    }
+
+    private record Coordinate(double latitude, double longitude) implements java.io.Serializable {
+        private GeoJsonPoint toPoint() {
+            return new GeoJsonPoint(longitude, latitude);
+        }
     }
 }
