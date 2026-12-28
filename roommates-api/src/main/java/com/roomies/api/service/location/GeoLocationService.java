@@ -5,7 +5,6 @@ import com.roomies.api.model.external.ip2location.GeolocationInformation;
 import com.roomies.api.model.external.ip2location.GeolocationRequest;
 import jakarta.annotation.PostConstruct;
 import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -19,14 +18,21 @@ import java.util.Optional;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class GeoLocationService {
 
     private static final String GEOLOCATION_DOMAIN = "https://api.ip2location.io/?";
-     @Value("${com.roomies.ip2location.key}")
     private final String apiKey;
     private final ObjectMapper objectMapper;
     private final OkHttpClient httpClient;
+
+    public GeoLocationService(
+            @Value("${roomies.ip2location.key}") String apiKey,
+            ObjectMapper objectMapper,
+            OkHttpClient httpClient) {
+        this.apiKey = apiKey;
+        this.objectMapper = objectMapper;
+        this.httpClient = httpClient;
+    }
 
 
     @PostConstruct

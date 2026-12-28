@@ -14,7 +14,6 @@ import com.roomies.api.service.location.AddressMappingService;
 
 import jakarta.annotation.PostConstruct;
 import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -31,18 +30,29 @@ import java.util.Set;
 
 @Slf4j
 @Component
-@RequiredArgsConstructor
 @ConditionalOnProperty(name = "com.roomies.maps.backedApi", havingValue = "google", matchIfMissing = true)
 public class GoogleMapsService implements AddressMappingService {
-    @Value("${com.roomies.google.maps.baseUrl}")
     private final String baseUrl;
-    @Value("${com.roomies.google.maps.addressValidationUrl}")
     private final String addressValidationUrl;
-    @Value("${com.roomies.google.key}")
     private final String googleApiKey;
     private final ObjectMapper objectMapper;
     private final GoogleParser googleParser;
     private final OkHttpClient httpClient;
+
+    public GoogleMapsService(
+            @Value("${roomies.google.maps.base-url}") String baseUrl,
+            @Value("${roomies.google.maps.address-validation-url}") String addressValidationUrl,
+            @Value("${roomies.google.key}") String googleApiKey,
+            ObjectMapper objectMapper,
+            GoogleParser googleParser,
+            OkHttpClient httpClient) {
+        this.baseUrl = baseUrl;
+        this.addressValidationUrl = addressValidationUrl;
+        this.googleApiKey = googleApiKey;
+        this.objectMapper = objectMapper;
+        this.googleParser = googleParser;
+        this.httpClient = httpClient;
+    }
 
     @PostConstruct
     void init() {

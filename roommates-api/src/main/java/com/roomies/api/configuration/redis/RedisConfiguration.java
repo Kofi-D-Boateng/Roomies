@@ -14,7 +14,7 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 @EnableCaching
 public class RedisConfiguration {
 
-    @Bean JedisConnectionFactory connectionFactory(@Value("${spring.redis.host}") String host, @Value("${spring.redis.port}") Integer port){
+    @Bean JedisConnectionFactory connectionFactory(@Value("${spring.data.redis.host}") String host, @Value("${spring.data.redis.port}") Integer port){
         RedisStandaloneConfiguration configuration = new RedisStandaloneConfiguration(host,port);
         return new JedisConnectionFactory(configuration);
     }

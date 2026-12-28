@@ -12,7 +12,6 @@ import com.roomies.api.service.location.AddressMappingService;
 import com.roomies.api.util.Utils;
 import com.roomies.api.util.custom.AddressTrie;
 import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 
 import org.bson.Document;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,7 +35,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class SearchService {
 
     private static final String ROOMMATE_COLLECTION = "Roommates";
@@ -52,10 +50,25 @@ public class SearchService {
     private final MongoTemplate mongoTemplate;
     private final AddressMappingService addressMappingService;
     private final ObjectMapper objectMapper;
-    @Value("${roomies.search.mode:MVP1}")
     private final SearchMode searchMode;
-    @Value("${roomies.search.atlas-index:roommate-search}")
     private final String atlasIndexName;
+
+    public SearchService(
+            RedisService redisService,
+            RoommateService roommateService,
+            MongoTemplate mongoTemplate,
+            AddressMappingService addressMappingService,
+            ObjectMapper objectMapper,
+            @Value("${roomies.search.mode:MVP1}") SearchMode searchMode,
+            @Value("${roomies.search.atlas-index:roommate-search}") String atlasIndexName) {
+        this.redisService = redisService;
+        this.roommateService = roommateService;
+        this.mongoTemplate = mongoTemplate;
+        this.addressMappingService = addressMappingService;
+        this.objectMapper = objectMapper;
+        this.searchMode = searchMode;
+        this.atlasIndexName = atlasIndexName;
+    }
 
     public Set<String> retrieveMatchedPatterns(@NonNull String value) {
         String normalizedAddress = buildSearchableString(value);

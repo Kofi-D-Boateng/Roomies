@@ -22,7 +22,7 @@ public class KafkaProducerConfiguration {
 
     private final KafkaTopicsProperties topics;
 
-    @Value("${spring.kafka.bootstrap.servers}")
+    @Value("${spring.kafka.bootstrap-servers}")
     private String servers;
 
     public KafkaProducerConfiguration(KafkaTopicsProperties topics) {

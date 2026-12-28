@@ -7,6 +7,9 @@ roomies:
     atlas-index: roommate-search
   google:
     key: '""'
+    maps:
+      base-url: https://maps.googleapis.com/
+      address-validation-url: https://addressvalidation.googleapis.com/
   ip2location:
     key: '""'
   http-client:
@@ -34,8 +37,7 @@ spring:
   main:
     allow-bean-definition-overriding: true
   kafka:
-    bootstrap-servers:
-      - localhost:9092
+    bootstrap-servers: localhost:9092
     consumer:
       group-id: aggregator
       auto-offset-reset: earliest
