@@ -1,16 +1,18 @@
 package com.roomies.api.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.roomies.api.enums.SearchMode;
 import com.roomies.api.enums.StreetAbbreviation;
 import com.roomies.api.model.GenericAddressInformation;
 import com.roomies.api.model.Roommate;
+import com.roomies.api.model.cache.SearchCacheEntry;
 import com.roomies.api.model.request.BlockRequest;
 import com.roomies.api.model.request.SearchRequest;
+import com.roomies.api.repository.redis.SearchCacheRepository;
 import com.roomies.api.service.location.AddressMappingService;
 import com.roomies.api.util.Utils;
-import com.roomies.api.util.custom.AddressTrie;
 import lombok.NonNull;
 
 import org.bson.Document;
@@ -24,11 +26,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -38,14 +42,16 @@ import java.util.stream.Collectors;
 public class SearchService {
 
     private static final String ROOMMATE_COLLECTION = "Roommates";
-    private static final String GEOCODE_CACHE_PREFIX = "roomies:search:geocode:";
-    private static final String RESULT_CACHE_PREFIX = "roomies:search:results:";
-    private static final long RESULT_CACHE_MINUTES = 10L;
-    private static final long GEOCODE_CACHE_MINUTES = 24L * 60L;
+    private static final String AUTOCOMPLETE_CACHE_PREFIX = "autocomplete:v1:";
+    private static final String GEOCODE_CACHE_PREFIX = "geocode:v1:";
+    private static final String RESULT_CACHE_PREFIX = "results:v1:";
+    private static final Duration AUTOCOMPLETE_CACHE_TTL = Duration.ofHours(12);
+    private static final Duration EMPTY_AUTOCOMPLETE_CACHE_TTL = Duration.ofMinutes(5);
+    private static final Duration RESULT_CACHE_TTL = Duration.ofMinutes(10);
+    private static final Duration GEOCODE_CACHE_TTL = Duration.ofHours(24);
     private static final double METERS_PER_MILE = 1609.344;
 
-    private final AddressTrie addressTrie = new AddressTrie();
-    private final RedisService redisService;
+    private final SearchCacheRepository searchCacheRepository;
     private final RoommateService roommateService;
     private final MongoTemplate mongoTemplate;
     private final AddressMappingService addressMappingService;
@@ -54,14 +60,14 @@ public class SearchService {
     private final String atlasIndexName;
 
     public SearchService(
-            RedisService redisService,
+            SearchCacheRepository searchCacheRepository,
             RoommateService roommateService,
             MongoTemplate mongoTemplate,
             AddressMappingService addressMappingService,
             ObjectMapper objectMapper,
             @Value("${roomies.search.mode:MVP1}") SearchMode searchMode,
             @Value("${roomies.search.atlas-index:roommate-search}") String atlasIndexName) {
-        this.redisService = redisService;
+        this.searchCacheRepository = searchCacheRepository;
         this.roommateService = roommateService;
         this.mongoTemplate = mongoTemplate;
         this.addressMappingService = addressMappingService;
@@ -71,25 +77,21 @@ public class SearchService {
     }
 
     public Set<String> retrieveMatchedPatterns(@NonNull String value) {
-        String normalizedAddress = buildSearchableString(value);
-        Set<String> addresses = addressTrie.getMatches(normalizedAddress);
-        if (!addresses.isEmpty()) {
-            return addresses;
+        String normalizedPrefix = buildSearchableString(value)
+                .replaceAll("\\s+", "")
+                .toLowerCase(Locale.ROOT);
+        String cacheKey = AUTOCOMPLETE_CACHE_PREFIX + Utils.sha256(normalizedPrefix);
+        Optional<Set<String>> cachedSuggestions = getCachedValue(
+                cacheKey,
+                new TypeReference<Set<String>>() {});
+        if (cachedSuggestions.isPresent()) {
+            return cachedSuggestions.get();
         }
 
         List<String> predictions = addressMappingService.getAutocompleteSuggestions(value);
-
-        if (predictions.isEmpty()) {
-            return Set.of();
-        }
-
-        addresses = predictions.stream().collect(Collectors.toSet());
-        addresses.forEach(address -> addressTrie.insert(
-                buildSearchableString(address),
-                0.0,
-                0.0,
-                address.split("[, ]+")[address.split("[, ]+").length - 1]));
-
+        Set<String> addresses = predictions.stream().collect(Collectors.toSet());
+        Duration ttl = addresses.isEmpty() ? EMPTY_AUTOCOMPLETE_CACHE_TTL : AUTOCOMPLETE_CACHE_TTL;
+        saveCacheValue(cacheKey, addresses, ttl);
         return addresses;
     }
 
@@ -149,11 +151,11 @@ public class SearchService {
         }
 
         Aggregation aggregation = Aggregation.newAggregation(pipeline);
-        AggregationResults<Document> results =
-                mongoTemplate.aggregate(aggregation, ROOMMATE_COLLECTION, Document.class);
+        AggregationResults<Document> results = mongoTemplate.aggregate(aggregation, ROOMMATE_COLLECTION,
+                Document.class);
         Map<String, Object> response = buildResponse(results.getUniqueMappedResult());
 
-        redisService.insert(cacheKey, response, RESULT_CACHE_MINUTES);
+        saveCacheValue(cacheKey, response, RESULT_CACHE_TTL);
         return response;
     }
 
@@ -247,9 +249,8 @@ public class SearchService {
         }
 
         String address = normalizeAddress(request.address());
-        String cacheKey = GEOCODE_CACHE_PREFIX + Utils.sha256(address);
-        return redisService.get(cacheKey)
-                .map(value -> objectMapper.convertValue(value, Coordinate.class))
+        String cacheKey = GEOCODE_CACHE_PREFIX + Utils.sha256(normalizeCacheAddress(address));
+        return getCachedValue(cacheKey, new TypeReference<Coordinate>() {})
                 .map(Coordinate::toPoint)
                 .orElseGet(() -> getGeoJsonPoint(address, cacheKey));
     }
@@ -271,13 +272,35 @@ public class SearchService {
                     "Could not resolve coordinates for the search location");
         }
         Coordinate coordinate = new Coordinate(point.getY(), point.getX());
-        redisService.insert(cacheKey, coordinate, GEOCODE_CACHE_MINUTES);
+        saveCacheValue(cacheKey, coordinate, GEOCODE_CACHE_TTL);
         return point;
     }
 
     private Optional<Map<String, Object>> getCachedResponse(String cacheKey) {
-        return redisService.get(cacheKey)
-                .map(value -> objectMapper.convertValue(value, new TypeReference<Map<String, Object>>() {}));
+        return getCachedValue(cacheKey, new TypeReference<Map<String, Object>>() {});
+    }
+
+    private <T> Optional<T> getCachedValue(String cacheKey, TypeReference<T> valueType) {
+        return searchCacheRepository.findById(cacheKey)
+                .map(entry -> deserializeCachedValue(cacheKey, entry.getPayload(), valueType));
+    }
+
+    private <T> T deserializeCachedValue(String cacheKey, String payload, TypeReference<T> valueType) {
+        try {
+            return objectMapper.readValue(payload, valueType);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Could not deserialize search cache entry: " + cacheKey, exception);
+        }
+    }
+
+    private void saveCacheValue(String cacheKey, Object value, Duration ttl) {
+        String payload;
+        try {
+            payload = objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Could not serialize search cache entry: " + cacheKey, exception);
+        }
+        searchCacheRepository.save(new SearchCacheEntry(cacheKey, payload, ttl.toSeconds()));
     }
 
     private String resultCacheKey(
@@ -293,6 +316,10 @@ public class SearchService {
 
     private String normalizeAddress(String address) {
         return buildSearchableString(address).trim();
+    }
+
+    private String normalizeCacheAddress(String address) {
+        return normalizeAddress(address).replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 
     private String buildSearchableString(String address) {

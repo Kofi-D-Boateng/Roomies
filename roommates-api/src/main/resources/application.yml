@@ -2,6 +2,12 @@ api:
   version: v1
 
 roomies:
+  redis:
+    environment: ${ROOMIES_REDIS_ENVIRONMENT:local}
+    azure:
+      host: ${AZURE_REDIS_HOST:}
+      port: ${AZURE_REDIS_PORT:10000}
+      managed-identity-client-id: ${AZURE_REDIS_MANAGED_IDENTITY_CLIENT_ID:}
   search:
     mode: MVP1
     atlas-index: roommate-search
@@ -45,12 +51,12 @@ spring:
     producer:
       client-id: roommate-aggregator
   data:
-    mongodb:
-      host: localhost
-      port: 27017
-      database: roommatesDB
-      username: javaApiOwner
-      password: "password123!"
     redis:
-      host: localhost
-      port: 6379
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  mongodb:
+    port: 27017
+    host: localhost
+    database: roommatesDB
+    username: javaApiOwner
+    password: "password123!"
