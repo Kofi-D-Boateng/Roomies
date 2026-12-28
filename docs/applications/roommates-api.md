@@ -18,6 +18,9 @@ Set `API_CORS_ALLOWED_ORIGINS` to a comma-separated list of UI origins in deploy
 
 For MFA-enabled accounts, login returns `202 Accepted` with a `challengeId` and sends a challenge event to the configured email or SMS Kafka topic. The notification consumer must handle JSON fields `challengeId`, `userId`, and `verificationCode`. Submit `challengeId` and `verificationCode` in a `POST /api/v1/auth/multiFactor` JSON body to receive tokens. Challenges expire after ten minutes and can be consumed only once.
 
+## Database Migrations
+See the shared [database migration guide](../general/database-migrations.md) for the repository Gradle task and GitHub Action.
+
 ## Data Model
 The data model, known as a roommate, will consist basic identifiers such as first & last name, demographics information like race and gender, location information and more. The data model will be a flat, non-circular model which will have information to be used to conduct geo-fenced searching and other API capabilities.
 

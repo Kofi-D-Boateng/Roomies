@@ -10,7 +10,7 @@ This setup is intended for development and testing only. It does not reproduce c
 
 - Docker Desktop (or Docker Engine) with the Docker Compose plugin
 - Java 17, as configured by the project
-- The Maven wrapper included in the repository
+- The Gradle wrapper included in the repository
 
 Run the Docker commands below from the repository root.
 
@@ -55,16 +55,16 @@ Replace the Compose file in that command to inspect Redis or MongoDB.
 Run the automated test suite:
 
 ```shell
-./mvnw test
+./gradlew :roommates-api:test
 ```
 
 On Windows PowerShell, use:
 
 ```powershell
-.\mvnw.cmd test
+.\gradlew.bat :roommates-api:test
 ```
 
-Run the API locally from the repository root with `./mvnw spring-boot:run` (or `.\mvnw.cmd spring-boot:run` in PowerShell), or launch it from the IDE. The default application configuration points to the local dependency ports above.
+Run the API locally from the repository root with `./gradlew :roommates-api:bootRun` (or `.\gradlew.bat :roommates-api:bootRun` in PowerShell), or launch it from the IDE. The default application configuration points to the local dependency ports above.
 
 Use unit and slice tests for logic that does not require infrastructure. Use the local Compose services when testing persistence, cache, or messaging integration. Keep tests repeatable: use dedicated test data and clean up records or keys they create.
 

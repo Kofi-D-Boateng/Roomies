@@ -1,14 +1,8 @@
 name: Build and check
-description: Build the Maven project and run its tests.
+description: Build the Gradle project and run its tests.
 runs:
   using: composite
   steps:
-    - name: Set up Java
-      uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
-      with:
-        distribution: temurin
-        java-version: '17'
-        cache: maven
     - name: Build and test
       shell: bash
-      run: bash ./mvnw --batch-mode --no-transfer-progress verify
+      run: bash ./gradlew --no-daemon build
