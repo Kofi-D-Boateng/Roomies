@@ -32,10 +32,6 @@ public class RegistrationService {
 
     private final AccountValidationRepository accountValidationRepository;
 
-    private final DemographicRepository demographicRepository;
-
-    private final LocationRepository locationRepository;
-
     private final ObjectMapper objectMapper;
 
     private final MessageBroker messageBroker;
@@ -80,9 +76,6 @@ public class RegistrationService {
 
         validation.setVerificationToken(token);
         validation.setValidFor(LocalDateTime.now().plusMinutes(VALIDATION_PERIOD).toEpochSecond(ZoneOffset.UTC));
-
-        demographicRepository.save(roommate.getDemographics());
-        locationRepository.save(roommate.getLocation());
 
         roommateRepository.save(roommate);
         validation.setUserId(roommate.getId());

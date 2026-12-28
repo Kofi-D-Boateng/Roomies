@@ -9,8 +9,6 @@ import com.roomies.api.model.Roommate;
 import com.roomies.api.model.SideEffect;
 import com.roomies.api.model.request.RegistrationRequest;
 import com.roomies.api.repository.mongo.AccountValidationRepository;
-import com.roomies.api.repository.mongo.DemographicRepository;
-import com.roomies.api.repository.mongo.LocationRepository;
 import com.roomies.api.repository.mongo.RoommateRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,6 +25,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -39,10 +38,6 @@ class RegistrationServiceTest {
     private RoommateRepository roommateRepository;
     @Mock
     private AccountValidationRepository accountValidationRepository;
-    @Mock
-    private DemographicRepository demographicRepository;
-    @Mock
-    private LocationRepository locationRepository;
     @Mock
     private ObjectMapper objectMapper;
     @Mock
@@ -72,6 +67,11 @@ class RegistrationServiceTest {
         when(objectMapper.writeValueAsString(any(RegistrationService.Message.class))).thenReturn("verification-payload");
 
         assertEquals(ServiceResponse.SUCCESSFUL, registrationService.registerNewUser(request));
+
+        ArgumentCaptor<Roommate> roommateCaptor = ArgumentCaptor.forClass(Roommate.class);
+        verify(roommateRepository).save(roommateCaptor.capture());
+        assertNotNull(roommateCaptor.getValue().getDemographics());
+        assertNotNull(roommateCaptor.getValue().getLocation());
 
         ArgumentCaptor<SideEffect<?>> sideEffectCaptor = ArgumentCaptor.forClass(SideEffect.class);
         verify(messageBroker).produceSideEffectMessage(sideEffectCaptor.capture(), org.mockito.ArgumentMatchers.eq("email-verification"));
