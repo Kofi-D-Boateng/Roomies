@@ -1,0 +1,3 @@
+rootProject.name = 'roomies'
+
+include 'roommates-api'

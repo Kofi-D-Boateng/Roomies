@@ -11,4 +11,4 @@ runs:
       shell: bash
       env:
         MINIMUM_COVERAGE: ${{ inputs.minimum-coverage }}
-      run: bash ./mvnw --batch-mode --no-transfer-progress "-Dcoverage.minimum=${MINIMUM_COVERAGE}" jacoco:check
+      run: bash ./gradlew --no-daemon check "-Pcoverage.minimum=${MINIMUM_COVERAGE}"

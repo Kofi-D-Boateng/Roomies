@@ -1,0 +1,291 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xmlns:mongodb="http://www.liquibase.org/xml/ns/mongodb"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd
+        http://www.liquibase.org/xml/ns/mongodb
+        https://www.liquibase.org/xml/ns/mongodb/liquibase-mongodb-latest.xsd">
+
+    <changeSet id="roommates-create-collection" author="roomies">
+        <preConditions onFail="MARK_RAN">
+            <not>
+                <mongodb:collectionExists collectionName="Roommates"/>
+            </not>
+        </preConditions>
+        <mongodb:createCollection collectionName="Roommates"/>
+    </changeSet>
+
+    <changeSet id="roommates-add-json-schema-validator" author="roomies">
+        <mongodb:runCommand>
+            <mongodb:command><![CDATA[
+                {
+                  "collMod": "Roommates",
+                  "validator": {
+                    "$jsonSchema": {
+                      "bsonType": "object",
+                      "properties": {
+                        "_id": {
+                          "bsonType": ["objectId", "string"]
+                        },
+                        "oauthId": {
+                          "bsonType": "string"
+                        },
+                        "firstName": {
+                          "bsonType": "string"
+                        },
+                        "middleName": {
+                          "bsonType": "string"
+                        },
+                        "lastName": {
+                          "bsonType": "string"
+                        },
+                        "email": {
+                          "bsonType": "string"
+                        },
+                        "password": {
+                          "bsonType": "string"
+                        },
+                        "phoneNumber": {
+                          "bsonType": "long"
+                        },
+                        "dateOfBirth": {
+                          "bsonType": "date"
+                        },
+                        "socialSecurity": {
+                          "bsonType": "string"
+                        },
+                        "profilePicture": {
+                          "bsonType": "string"
+                        },
+                        "biography": {
+                          "bsonType": "string"
+                        },
+                        "availabilityDate": {
+                          "bsonType": "date"
+                        },
+                        "mfaActive": {
+                          "bsonType": "bool"
+                        },
+                        "authorized": {
+                          "bsonType": "bool"
+                        },
+                        "profileDeletionDate": {
+                          "bsonType": "long"
+                        },
+                        "location": {
+                          "bsonType": "object",
+                          "properties": {
+                            "formattedAddress": {
+                              "bsonType": "string"
+                            },
+                            "addressLines": {
+                              "bsonType": "array",
+                              "items": {
+                                "bsonType": "string"
+                              }
+                            },
+                            "buildingName": {
+                              "bsonType": "string"
+                            },
+                            "streetNumber": {
+                              "bsonType": "string"
+                            },
+                            "street": {
+                              "bsonType": "string"
+                            },
+                            "unit": {
+                              "bsonType": "string"
+                            },
+                            "subLocality": {
+                              "bsonType": "string"
+                            },
+                            "subAdministrativeArea": {
+                              "bsonType": "string"
+                            },
+                            "locality": {
+                              "bsonType": "string"
+                            },
+                            "administrativeArea": {
+                              "bsonType": "string"
+                            },
+                            "postalCode": {
+                              "bsonType": "string"
+                            },
+                            "country": {
+                              "bsonType": "string"
+                            },
+                            "countryCode": {
+                              "bsonType": "string"
+                            },
+                            "geoPoint": {
+                              "bsonType": "object",
+                              "required": ["type", "coordinates"],
+                              "properties": {
+                                "type": {
+                                  "enum": ["Point"]
+                                },
+                                "coordinates": {
+                                  "bsonType": "array",
+                                  "items": {
+                                    "bsonType": "double"
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "demographics": {
+                          "bsonType": "object",
+                          "properties": {
+                            "race": {
+                              "enum": [
+                                "AFRICAN_OR_BLACK",
+                                "EUROPEAN_OR_WHITE",
+                                "ASIAN_OR_PACIFIC_ISLANDER",
+                                "MIDDLE_EASTERN",
+                                "LATIN",
+                                "OTHER"
+                              ]
+                            },
+                            "age": {
+                              "bsonType": "int"
+                            },
+                            "gender": {
+                              "enum": ["MALE", "FEMALE", "NON_BINARY"]
+                            },
+                            "occupation": {
+                              "bsonType": "string"
+                            }
+                          }
+                        },
+                        "preference": {
+                          "bsonType": "object",
+                          "properties": {
+                            "oAuthType": {
+                              "enum": ["FACEBOOK", "GOOGLE"]
+                            },
+                            "multiFactorVerificationType": {
+                              "enum": ["SMS", "EMAIL"]
+                            },
+                            "genders": {
+                              "bsonType": "array",
+                              "items": {
+                                "enum": ["MALE", "FEMALE", "NON_BINARY"]
+                              }
+                            },
+                            "races": {
+                              "bsonType": "array",
+                              "items": {
+                                "enum": [
+                                  "AFRICAN_OR_BLACK",
+                                  "EUROPEAN_OR_WHITE",
+                                  "ASIAN_OR_PACIFIC_ISLANDER",
+                                  "MIDDLE_EASTERN",
+                                  "LATIN",
+                                  "OTHER"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "geolocationInformation": {
+                          "bsonType": "object",
+                          "properties": {
+                            "ip": {
+                              "bsonType": "string"
+                            },
+                            "countryCode": {
+                              "bsonType": "string"
+                            },
+                            "countryName": {
+                              "bsonType": "string"
+                            },
+                            "regionName": {
+                              "bsonType": "string"
+                            },
+                            "cityName": {
+                              "bsonType": "string"
+                            },
+                            "latitude": {
+                              "bsonType": "double"
+                            },
+                            "longitude": {
+                              "bsonType": "double"
+                            },
+                            "zipCode": {
+                              "bsonType": "string"
+                            },
+                            "timeZone": {
+                              "bsonType": "string"
+                            },
+                            "asn": {
+                              "bsonType": "string"
+                            },
+                            "as": {
+                              "bsonType": "string"
+                            },
+                            "isProxy": {
+                              "bsonType": "bool"
+                            },
+                            "userAgents": {
+                              "bsonType": "array",
+                              "items": {
+                                "bsonType": "string"
+                              }
+                            },
+                            "blockedDate": {
+                              "bsonType": "long"
+                            },
+                            "reason": {
+                              "bsonType": "string"
+                            }
+                          }
+                        },
+                        "matchIds": {
+                          "bsonType": "array",
+                          "items": {
+                            "bsonType": "string"
+                          }
+                        },
+                        "blockedUsers": {
+                          "bsonType": "array",
+                          "items": {
+                            "bsonType": "object",
+                            "required": ["blockedId", "reason"],
+                            "properties": {
+                              "blockedId": {
+                                "bsonType": "string"
+                              },
+                              "reason": {
+                                "bsonType": "string"
+                              }
+                            }
+                          }
+                        },
+                        "viewersSet": {
+                          "bsonType": "array",
+                          "items": {
+                            "bsonType": "string"
+                          }
+                        },
+                        "ratings": {
+                          "bsonType": "object",
+                          "additionalProperties": {
+                            "enum": ["ONE", "TWO", "THREE", "FOUR", "FIVE"]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "validationLevel": "strict",
+                  "validationAction": "error"
+                }
+            ]]></mongodb:command>
+        </mongodb:runCommand>
+    </changeSet>
+
+</databaseChangeLog>
