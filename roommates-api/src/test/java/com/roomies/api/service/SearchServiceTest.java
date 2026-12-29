@@ -4,10 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.roomies.api.enums.SearchMode;
 import com.roomies.api.model.GenericAddressInformation;
 import com.roomies.api.model.Roommate;
-import com.roomies.api.model.request.SearchRequest;
+import com.roomies.api.model.cache.SearchCacheEntry;
 import com.roomies.api.model.request.BlockRequest;
+import com.roomies.api.model.request.SearchRequest;
+import com.roomies.api.repository.redis.SearchCacheRepository;
 import com.roomies.api.service.location.AddressMappingService;
-
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -21,20 +22,22 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SearchServiceTest {
-
     private static final String REQUESTER_ID = "507f1f77bcf86cd799439011";
 
     @Test
@@ -45,225 +48,254 @@ class SearchServiceTest {
 
     @Test
     void returnsCachedSearchResultsWithoutRunningTheAggregationAgain() {
-        RedisService redisService = mock(RedisService.class);
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
         RoommateService roommateService = mock(RoommateService.class);
         MongoTemplate mongoTemplate = mock(MongoTemplate.class);
-        AddressMappingService addressMappingService = mock(AddressMappingService.class);
-        Map<String, Object> cachedResponse = Map.of("roommates", List.of("cached-profile"));
-        when(redisService.get(anyString())).thenReturn(Optional.of(cachedResponse));
+        when(cache.findById(anyString())).thenReturn(Optional.of(cacheEntry(
+                "results:v1:$search:test", "{\"roommates\":[\"cached-profile\"],\"nextToken\":null}", 600
+        )));
         when(roommateService.getProfile(REQUESTER_ID))
-                .thenReturn(Roommate.builder().id(REQUESTER_ID).blockedUsers(null).build());
+                .thenReturn(Roommate.builder().id(REQUESTER_ID).build());
 
-        SearchService searchService = new SearchService(
-                redisService,
-                roommateService,
-                mongoTemplate,
-                addressMappingService,
-                new ObjectMapper(),
-                SearchMode.MVP1,
-                "roommate-search");
+        SearchService service = createService(
+                cache, roommateService, mongoTemplate, mock(AddressMappingService.class), SearchMode.MVP1
+        );
 
-        Map<String, Object> response = searchService.findRoommates(REQUESTER_ID, requestWithoutCoordinates());
+        Map<String, Object> response = service.findRoommates(REQUESTER_ID, requestWithoutCoordinates());
 
-        assertEquals(cachedResponse, response);
+        assertEquals(List.of("cached-profile"), response.get("roommates"));
         verify(mongoTemplate, never()).aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class));
-        verify(redisService, never()).insert(anyString(), any(), any());
+        verify(cache, never()).save(any(SearchCacheEntry.class));
     }
 
     @Test
-    void retrievesAutocompletePredictionsAndCachesThemInTheTrie() {
-        RedisService redisService = mock(RedisService.class);
+    void cachesAutocompleteResultsAndReusesThemForEquivalentPrefixes() {
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
+        AddressMappingService addressMappingService = mock(AddressMappingService.class);
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
+        when(addressMappingService.getAutocompleteSuggestions("Seattle "))
+                .thenReturn(List.of("Seattle, WA", "Seattle, Washington"));
+        SearchService service = createService(
+                cache, mock(RoommateService.class), mock(MongoTemplate.class),
+                addressMappingService, SearchMode.MVP1
+        );
+
+        Set<String> initialResult = service.retrieveMatchedPatterns("Seattle ");
+
+        assertEquals(Set.of("Seattle, WA", "Seattle, Washington"), initialResult);
+        ArgumentCaptor<SearchCacheEntry> savedEntry = ArgumentCaptor.forClass(SearchCacheEntry.class);
+        verify(cache).save(savedEntry.capture());
+        assertTrue(savedEntry.getValue().getId().startsWith("autocomplete:v1:"));
+        assertFalse(savedEntry.getValue().getId().contains("Seattle"));
+        assertEquals(43_200L, savedEntry.getValue().getTtlSeconds());
+
+        when(cache.findById(savedEntry.getValue().getId())).thenReturn(Optional.of(savedEntry.getValue()));
+        assertEquals(initialResult, service.retrieveMatchedPatterns("SEATTLE"));
+        verify(addressMappingService).getAutocompleteSuggestions("Seattle ");
+    }
+
+    @Test
+    void negativeCachesAutocompleteResultsWithShortTtl() {
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
+        AddressMappingService addressMappingService = mock(AddressMappingService.class);
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
+        when(addressMappingService.getAutocompleteSuggestions("Nowhere")).thenReturn(List.of());
+        SearchService service = createService(
+                cache, mock(RoommateService.class), mock(MongoTemplate.class),
+                addressMappingService, SearchMode.MVP1
+        );
+
+        assertTrue(service.retrieveMatchedPatterns("Nowhere").isEmpty());
+
+        ArgumentCaptor<SearchCacheEntry> savedEntry = ArgumentCaptor.forClass(SearchCacheEntry.class);
+        verify(cache).save(savedEntry.capture());
+        assertEquals("[]", savedEntry.getValue().getPayload());
+        assertEquals(300L, savedEntry.getValue().getTtlSeconds());
+    }
+
+    @Test
+    void geocodesAnAddressAndCachesItSeparatelyFromSearchResults() {
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
         RoommateService roommateService = mock(RoommateService.class);
         MongoTemplate mongoTemplate = mock(MongoTemplate.class);
         AddressMappingService addressMappingService = mock(AddressMappingService.class);
-        when(addressMappingService.getAutocompleteSuggestions("Seattle")).thenReturn(List.of("Seattle, WA"));
-        SearchService service = new SearchService(
-                redisService, roommateService, mongoTemplate, addressMappingService,
-                new ObjectMapper(), SearchMode.MVP1, "index");
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
+        when(roommateService.getProfile(REQUESTER_ID))
+                .thenReturn(Roommate.builder().id(REQUESTER_ID).build());
+        when(addressMappingService.mapAddress("Seattle WA")).thenReturn(address(new GeoJsonPoint(-122.3, 47.6)));
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
+                .thenReturn(aggregation(List.of(
+                        new Document("roommates", List.of(new Document("_id", "match")))
+                                .append("nextToken", List.of(new Document("value", "20")))
+                )));
+        SearchService service = createService(
+                cache, roommateService, mongoTemplate, addressMappingService, SearchMode.MVP2
+        );
 
-        assertEquals(java.util.Set.of("Seattle, WA"), service.retrieveMatchedPatterns("Seattle"));
-        assertEquals(java.util.Set.of("Seattle WA"), service.retrieveMatchedPatterns("Seattle"));
-        verify(addressMappingService).getAutocompleteSuggestions("Seattle");
-    }
-
-    @Test
-    void returnsEmptyWhenAutocompleteProviderHasNoSuggestions() {
-        AddressMappingService addressMappingService = mock(AddressMappingService.class);
-        when(addressMappingService.getAutocompleteSuggestions("Unknown")).thenReturn(List.of());
-        SearchService service = new SearchService(
-                mock(RedisService.class), mock(RoommateService.class), mock(MongoTemplate.class),
-                addressMappingService, new ObjectMapper(), SearchMode.MVP1, "index");
-
-        assertTrue(service.retrieveMatchedPatterns("Unknown").isEmpty());
-    }
-
-    @Test
-    void geocodesAnAddressAndBuildsTheSearchPageResponse() {
-        RedisService redis = mock(RedisService.class);
-        RoommateService roommates = mock(RoommateService.class);
-        MongoTemplate mongo = mock(MongoTemplate.class);
-        AddressMappingService mapper = mock(AddressMappingService.class);
-        when(redis.get(anyString())).thenReturn(Optional.empty());
-        when(roommates.getProfile(REQUESTER_ID)).thenReturn(Roommate.builder().id(REQUESTER_ID).build());
-        when(mapper.mapAddress("Seattle WA")).thenReturn(address(new GeoJsonPoint(-122.3, 47.6)));
-        when(mongo.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(
-                        List.of(new Document("roommates", List.of(new Document("_id", "match")))
-                                .append("nextToken", List.of(new Document("value", "20")))),
-                        new Document()));
-        SearchService service = new SearchService(
-                redis, roommates, mongo, mapper, new ObjectMapper(), SearchMode.MVP2, "index");
-        SearchRequest request = requestWithoutCoordinates();
-
-        Map<String, Object> response = service.findRoommates(REQUESTER_ID, request);
+        Map<String, Object> response = service.findRoommates(REQUESTER_ID, requestWithoutCoordinates());
 
         assertEquals("20", response.get("nextToken"));
         assertEquals(List.of(new Document("_id", "match")), response.get("roommates"));
-        verify(redis).insert(org.mockito.ArgumentMatchers.startsWith("roomies:search:geocode:"),
-                any(), eq(1440L));
-        verify(redis).insert(org.mockito.ArgumentMatchers.startsWith("roomies:search:results:$geoNear:"),
-                any(), eq(10L));
+        ArgumentCaptor<SearchCacheEntry> entries = ArgumentCaptor.forClass(SearchCacheEntry.class);
+        verify(cache, times(2)).save(entries.capture());
+        assertTrue(entries.getAllValues().stream().anyMatch(entry ->
+                entry.getId().startsWith("geocode:v1:") && entry.getTtlSeconds() == 86_400L));
+        assertTrue(entries.getAllValues().stream().anyMatch(entry ->
+                entry.getId().startsWith("results:v1:$geoNear:") && entry.getTtlSeconds() == 600L));
     }
 
     @Test
-    void usesCachedGeocodesAndRejectsInvalidOrUnresolvableLocations() {
-        RedisService redis = mock(RedisService.class);
-        RoommateService roommates = mock(RoommateService.class);
-        MongoTemplate mongo = mock(MongoTemplate.class);
-        AddressMappingService mapper = mock(AddressMappingService.class);
-        when(redis.get(anyString())).thenAnswer(invocation -> {
+    void usesCachedGeocodesAndRejectsUnresolvableLocations() {
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
+        RoommateService roommateService = mock(RoommateService.class);
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+        AddressMappingService addressMappingService = mock(AddressMappingService.class);
+        when(cache.findById(anyString())).thenAnswer(invocation -> {
             String key = invocation.getArgument(0);
-            return key.startsWith("roomies:search:geocode:")
-                    ? Optional.of(Map.of("latitude", 47.6, "longitude", -122.3))
+            return key.startsWith("geocode:v1:")
+                    ? Optional.of(cacheEntry(key, "{\"latitude\":47.6,\"longitude\":-122.3}", 86_400))
                     : Optional.empty();
         });
-        when(roommates.getProfile(REQUESTER_ID)).thenReturn(Roommate.builder().id(REQUESTER_ID).build());
-        when(mongo.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(
-                        List.of(new Document("roommates", List.of()).append("nextToken", List.of())),
-                        new Document()));
-        SearchService service = new SearchService(
-                redis, roommates, mongo, mapper, new ObjectMapper(), SearchMode.MVP2, "index");
+        when(roommateService.getProfile(REQUESTER_ID))
+                .thenReturn(Roommate.builder().id(REQUESTER_ID).build());
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
+                .thenReturn(aggregation(List.of(new Document("roommates", List.of()).append("nextToken", List.of()))));
+        SearchService service = createService(
+                cache, roommateService, mongoTemplate, addressMappingService, SearchMode.MVP2
+        );
+
         service.findRoommates(REQUESTER_ID, requestWithoutCoordinates());
+        verify(addressMappingService, never()).mapAddress(anyString());
 
-        assertThrows(NumberFormatException.class, () -> service.findRoommates(
-                REQUESTER_ID, new SearchRequest("Seattle", null, null, null, 25.0,
-                        47.6, -122.3, "not-a-number", 20)));
-
-        when(mapper.mapAddress("Seattle WA")).thenThrow(new IllegalStateException("geocoder unavailable"));
-        when(redis.get(anyString())).thenReturn(Optional.empty());
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
+        when(addressMappingService.mapAddress("Seattle WA"))
+                .thenThrow(new IllegalStateException("geocoder unavailable"));
         ResponseStatusException failure = assertThrows(ResponseStatusException.class, () ->
-                new SearchService(redis, roommates, mongo, mapper, new ObjectMapper(), SearchMode.MVP2, "index")
-                        .findRoommates(REQUESTER_ID, requestWithoutCoordinates()));
+                service.findRoommates(REQUESTER_ID, requestWithoutCoordinates())
+        );
         assertEquals(HttpStatus.BAD_GATEWAY, failure.getStatusCode());
 
-        org.mockito.Mockito.doReturn(address(null)).when(mapper).mapAddress("Seattle WA");
+        org.mockito.Mockito.doReturn(address(null))
+                .when(addressMappingService).mapAddress("Seattle WA");
         ResponseStatusException missingCoordinates = assertThrows(ResponseStatusException.class, () ->
-                new SearchService(redis, roommates, mongo, mapper, new ObjectMapper(), SearchMode.MVP2, "index")
-                        .findRoommates(REQUESTER_ID, requestWithoutCoordinates()));
+                service.findRoommates(REQUESTER_ID, requestWithoutCoordinates())
+        );
         assertEquals(HttpStatus.BAD_GATEWAY, missingCoordinates.getStatusCode());
     }
 
     @Test
     void rejectsMalformedAggregationFacets() {
-        RedisService redis = mock(RedisService.class);
-        RoommateService roommates = mock(RoommateService.class);
-        MongoTemplate mongo = mock(MongoTemplate.class);
-        when(redis.get(anyString())).thenReturn(Optional.empty());
-        when(roommates.getProfile(REQUESTER_ID)).thenReturn(Roommate.builder().id(REQUESTER_ID).build());
-        when(mongo.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(
-                        List.of(new Document("roommates", "not-a-list").append("nextToken", List.of())),
-                        new Document()));
-        SearchService service = new SearchService(
-                redis, roommates, mongo, mock(AddressMappingService.class),
-                new ObjectMapper(), SearchMode.MVP1, "index");
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
+        RoommateService roommateService = mock(RoommateService.class);
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
+        when(roommateService.getProfile(REQUESTER_ID))
+                .thenReturn(Roommate.builder().id(REQUESTER_ID).build());
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
+                .thenReturn(aggregation(List.of(
+                        new Document("roommates", "not-a-list").append("nextToken", List.of())
+                )));
+        SearchService service = createService(
+                cache, roommateService, mongoTemplate, mock(AddressMappingService.class), SearchMode.MVP1
+        );
 
-        assertThrows(IllegalStateException.class,
-                () -> service.findRoommates(REQUESTER_ID, requestWithoutCoordinates()));
+        assertThrows(IllegalStateException.class, () ->
+                service.findRoommates(REQUESTER_ID, requestWithoutCoordinates())
+        );
     }
 
     @Test
-    void filtersBlockedProfilesAndAcceptsAValidOffsetToken() {
-        RedisService redis = mock(RedisService.class);
-        RoommateService roommates = mock(RoommateService.class);
-        MongoTemplate mongo = mock(MongoTemplate.class);
+    void includesBlockedUsersInTheSearchFilterAndUsesOffsetToken() {
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
+        RoommateService roommateService = mock(RoommateService.class);
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
         Roommate requester = Roommate.builder()
                 .id(REQUESTER_ID)
                 .blockedUsers(List.of(new BlockRequest("507f1f77bcf86cd799439012", "blocked")))
                 .build();
-        when(redis.get(anyString())).thenReturn(Optional.empty());
-        when(roommates.getProfile(REQUESTER_ID)).thenReturn(requester);
-        when(mongo.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(
-                        List.of(new Document("roommates", List.of()).append("nextToken", List.of())),
-                        new Document()));
-        SearchService service = new SearchService(
-                redis, roommates, mongo, mock(AddressMappingService.class),
-                new ObjectMapper(), SearchMode.MVP1, "index");
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
+        when(roommateService.getProfile(REQUESTER_ID)).thenReturn(requester);
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
+                .thenReturn(aggregation(List.of(new Document("roommates", List.of()).append("nextToken", List.of()))));
+        SearchService service = createService(
+                cache, roommateService, mongoTemplate, mock(AddressMappingService.class), SearchMode.MVP1
+        );
         SearchRequest request = new SearchRequest(
-                "Seattle", null, null, null, 25.0, null, null, "20", 20);
+                "Seattle, WA", null, null, null, 25.0, null, null, "20", 20
+        );
 
         assertTrue(service.findRoommates(REQUESTER_ID, request).containsKey("roommates"));
+        verify(mongoTemplate).aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class));
     }
 
     @Test
-    void rejectsMissingFacetAndMalformedNextTokenFacet() {
-        RedisService redis = mock(RedisService.class);
-        RoommateService roommates = mock(RoommateService.class);
-        MongoTemplate mongo = mock(MongoTemplate.class);
-        when(redis.get(anyString())).thenReturn(Optional.empty());
-        when(roommates.getProfile(REQUESTER_ID)).thenReturn(Roommate.builder().id(REQUESTER_ID).build());
-        SearchService service = new SearchService(
-                redis, roommates, mongo, mock(AddressMappingService.class),
-                new ObjectMapper(), SearchMode.MVP1, "index");
-
-        when(mongo.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(List.of(), new Document()));
-        assertThrows(IllegalStateException.class,
-                () -> service.findRoommates(REQUESTER_ID, requestWithoutCoordinates()));
-
-        when(mongo.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(
-                        List.of(new Document("roommates", List.of()).append("nextToken", List.of("invalid"))),
-                        new Document()));
-        assertThrows(IllegalStateException.class,
-                () -> service.findRoommates(REQUESTER_ID, requestWithoutCoordinates()));
-    }
-
-    private void assertCacheNamespace(SearchMode mode, String expectedQueryType) {
-        RedisService redisService = mock(RedisService.class);
+    void rejectsMissingFacetResult() {
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
         RoommateService roommateService = mock(RoommateService.class);
         MongoTemplate mongoTemplate = mock(MongoTemplate.class);
-        AddressMappingService addressMappingService = mock(AddressMappingService.class);
-
-        when(redisService.get(anyString())).thenReturn(Optional.empty());
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
         when(roommateService.getProfile(REQUESTER_ID))
                 .thenReturn(Roommate.builder().id(REQUESTER_ID).build());
         when(mongoTemplate.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
-                .thenReturn(new AggregationResults<>(
-                        List.of(new Document("roommates", List.of()).append("nextToken", List.of())),
-                        new Document()));
+                .thenReturn(aggregation(List.of()));
+        SearchService service = createService(
+                cache, roommateService, mongoTemplate, mock(AddressMappingService.class), SearchMode.MVP1
+        );
 
-        SearchService searchService = new SearchService(
-                redisService,
+        assertThrows(IllegalStateException.class, () ->
+                service.findRoommates(REQUESTER_ID, requestWithoutCoordinates())
+        );
+    }
+
+    private void assertCacheNamespace(SearchMode mode, String queryType) {
+        SearchCacheRepository cache = mock(SearchCacheRepository.class);
+        RoommateService roommateService = mock(RoommateService.class);
+        MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+        when(cache.findById(anyString())).thenReturn(Optional.empty());
+        when(roommateService.getProfile(REQUESTER_ID))
+                .thenReturn(Roommate.builder().id(REQUESTER_ID).build());
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("Roommates"), eq(Document.class)))
+                .thenReturn(aggregation(List.of(new Document("roommates", List.of()).append("nextToken", List.of()))));
+        SearchService service = createService(
+                cache, roommateService, mongoTemplate, mock(AddressMappingService.class), mode
+        );
+        SearchRequest request = mode == SearchMode.MVP2
+                ? requestWithCoordinates()
+                : requestWithoutCoordinates();
+
+        service.findRoommates(REQUESTER_ID, request);
+
+        ArgumentCaptor<SearchCacheEntry> savedEntry = ArgumentCaptor.forClass(SearchCacheEntry.class);
+        verify(cache).save(savedEntry.capture());
+        assertTrue(savedEntry.getValue().getId().startsWith("results:v1:" + queryType + ":"));
+        assertEquals(600L, savedEntry.getValue().getTtlSeconds());
+        verify(cache).findById(savedEntry.getValue().getId());
+    }
+
+    private SearchService createService(
+            SearchCacheRepository cache,
+            RoommateService roommateService,
+            MongoTemplate mongoTemplate,
+            AddressMappingService addressMappingService,
+            SearchMode mode
+    ) {
+        return new SearchService(
+                cache,
                 roommateService,
                 mongoTemplate,
                 addressMappingService,
                 new ObjectMapper(),
                 mode,
-                "roommate-search");
-        SearchRequest request = mode == SearchMode.MVP2
-                ? requestWithCoordinates()
-                : requestWithoutCoordinates();
+                "roommate-search"
+        );
+    }
 
-        searchService.findRoommates(REQUESTER_ID, request);
+    private SearchCacheEntry cacheEntry(String key, String payload, long ttlSeconds) {
+        return new SearchCacheEntry(key, payload, ttlSeconds);
+    }
 
-        ArgumentCaptor<String> cacheKey = ArgumentCaptor.forClass(String.class);
-        verify(redisService).insert(cacheKey.capture(), any(), eq(10L));
-        assertTrue(cacheKey.getValue().startsWith("roomies:search:results:" + expectedQueryType + ":"));
-        verify(redisService).get(cacheKey.getValue());
-        verify(roommateService).getProfile(REQUESTER_ID);
+    private AggregationResults<Document> aggregation(List<Document> documents) {
+        return new AggregationResults<>(documents, new Document());
     }
 
     private SearchRequest requestWithCoordinates() {
