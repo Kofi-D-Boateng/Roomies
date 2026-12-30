@@ -1,3 +1,4 @@
 rootProject.name = 'roomies'
 
 include 'roommates-api'
+include 'sublease-api'
